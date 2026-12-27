@@ -1,7 +1,7 @@
 ---
 name: acta-probata-forensics
 description: Use when auditing a supplement label, certificate of analysis or micronutrient stack. Runs eight deterministic forensics tools over the AP-M taxonomy.
-version: 1.1.0
+version: 1.1.1
 license: MIT
 metadata:
   source: actaprobata.org
@@ -24,7 +24,7 @@ specifications it rests on, the calculation it performed, its primary sources an
 | A capsule serving of X mg in N capsules | `check_capsule_capacity` | `WARN` above the fill window of the stated size and density; the assumptions are printed back |
 | A heavy metal result, a LOQ and a serving mass | `check_heavy_metals_loq` | `E = concentration x serving` against Prop 65, USP <2232> and EU caps; `< LOQ` above a benchmark is unverifiable, not compliant |
 | An ingredient name, a dose, a population | `check_eu_regulatory_status` | Union novel food ceiling, data protection, Annex III, national vigilance |
-| A list of products taken together | `audit_micronutrient_stack` | Cumulative daily amounts, duplicates, upper levels, national hierarchy, interactions |
+| A list of products taken together | `audit_micronutrient_stack` | Cumulative daily amounts, duplicates, upper levels, national hierarchy, interactions. Vitamin A is preformed retinol only; beta-carotene is a separate nutrient (no EFSA UL, never counted against the retinol UL or the Swiss retinol bar, mg or µg only, IU refused with UNCONVERTIBLE_UNIT); a generic "Vitamin A" in IU is read as retinol and carries an explicit assumption |
 | An OpenCOA JSON certificate | `verify_opencoa_document` | Rule by rule review of scope, assays, censored results, exposure, accreditation, methods |
 
 ## Method
