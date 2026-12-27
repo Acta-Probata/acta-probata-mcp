@@ -1,11 +1,11 @@
 # acta-probata-mcp
 
-A Model Context Protocol server that exposes seven deterministic forensic tools for dietary
+A Model Context Protocol server that exposes eight deterministic forensic tools for dietary
 supplement documents. Each tool is a pure function: no network access, no model call, no file
 read. Every answer carries a status, the AP-M specifications it rests on, the arithmetic it
 performed, the primary source of each constant, its limitations and the canonical specification URLs.
 
-The constants mirror `actaprobata.org` release v1.1.1 (42 specifications, AP-M01 to AP-M42) and the
+The constants mirror `actaprobata.org` release v1.1.3 (42 specifications, AP-M01 to AP-M42) and the
 `nutra-forensics-bench` repository one to one; a test fails if a value drifts.
 
 ## Install
@@ -46,10 +46,11 @@ claude mcp add acta-probata -- uvx acta-probata-mcp
 Add a stdio server with the command `uvx` and the argument `acta-probata-mcp`, or
 `acta-probata-mcp` when the package is installed in the active Python environment.
 
-## The seven tools
+## The eight tools
 
 | Tool | Question it answers | Specifications |
 | --- | --- | --- |
+| `parse_and_audit_label_text(label_text, capsule_size, density_profile)` | What does a whole label printed as free text add up to? Counted powder mass per capsule (equivalence statements and IU excluded), proprietary blend bounds, salt versus elemental mass, standardised extract percentages | AP-M01, AP-M02, AP-M03, AP-M08 |
 | `check_stoichiometry(salt_type, compound_mg, elemental_mg)` | Can this compound mass carry this elemental mass? Theoretical share of 14 reference salts with hydration states; di-magnesium malate accepted up to 23% magnesium | AP-M03, AP-M08 |
 | `check_proprietary_blend(total_blend_mg, ingredient_count, target_rank)` | What is the strict bound `a_k <= W / k` of the k-th ingredient of a descending blend? | AP-M01 |
 | `check_capsule_capacity(total_active_mg, capsule_count, dosage_form, capsule_size, density_profile)` | Does the powder mass per capsule fit the fill window volume x density? Size 0, 00, 000; standard or high-density mineral; hard capsules only | AP-M02 |
@@ -96,7 +97,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite covers the seven tools and their anti-false-positive traps (di-magnesium malate never
+The suite covers the eight tools and their anti-false-positive traps (di-magnesium malate never
 flagged, a censored result is not a zero, a softgel never raises a capsule warning, a high
 percentage of the daily value is not a violation), a real protocol exchange over the server
 (`list_tools`, `call_tool`, `list_resources`, `read_resource`), a lexical audit and the numeric

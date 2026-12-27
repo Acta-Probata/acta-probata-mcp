@@ -1,4 +1,4 @@
-"""Seven deterministic tools for the forensic audit of dietary supplement documents.
+"""Eight deterministic tools for the forensic audit of dietary supplement documents.
 
 Every tool is a pure function: no network access, no model call, no file read. Each answer is a
 dictionary with a status (PASS, INFO, WARN, CRITICAL or INVALID when the input is rejected), the AP-M specifications it rests on, the
@@ -9,6 +9,7 @@ URLs of the specifications. The statuses describe a document or a computation, n
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Iterable, Mapping
 
 from .constants import (
@@ -850,3 +851,222 @@ TOOLS = {
     "audit_micronutrient_stack": audit_micronutrient_stack,
     "verify_opencoa_document": verify_opencoa_document,
 }
+
+
+# ---------------------------------------------------------------------------
+# 8 · Free-text label parser (AP-M01, AP-M02, AP-M03, AP-M08)
+# ---------------------------------------------------------------------------
+
+_LABEL_MASS = re.compile(r"(?P<value>\d+(?:[.,]\d+)?)\s*(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?![a-z])", re.IGNORECASE)
+_LABEL_SERVING = re.compile(
+    r"serving\s*size\s*:?\s*(?P<count>\d+)\s*(?:\([^)]*\)\s*)?"
+    r"(?P<form>capsules?|softgels?|tablets?|caplets?|gummies|scoops?)",
+    re.IGNORECASE,
+)
+_EQUIVALENCE = re.compile(r"equiv(?:alent)?\.?\s*(?:to)?", re.IGNORECASE)
+_ELEMENTAL_CUE = re.compile(r"providing|elemental|yielding|from\s+which", re.IGNORECASE)
+_EQUIVALENT_LINE = re.compile(r"\(\s*equiv|equiv(?:alent)?\.?\s+to\b", re.IGNORECASE)
+_MACRO_LINE = re.compile(r"^\s*(?:calories|energy)\b", re.IGNORECASE)
+_EXTRACT_PERCENT = re.compile(r"(?P<pct>\d{1,3}(?:[.,]\d+)?)\s*%", re.IGNORECASE)
+_BLEND_WORD = re.compile(r"proprietary|blend|matrix|complex", re.IGNORECASE)
+
+
+def _label_number(text: str) -> float:
+    return float(text.replace(",", "."))
+
+
+def _label_rows(label_text: str) -> list[dict]:
+    """Split free text into rows, each carrying its mass tokens in mg (IU excluded from the mass)."""
+    rows: list[dict] = []
+    for raw in str(label_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        tokens = []
+        for match in _LABEL_MASS.finditer(line):
+            unit = match.group("unit").lower()
+            value = _label_number(match.group("value"))
+            mg = value * MASS_TO_MG[unit] if unit in MASS_TO_MG else None
+            before = line[max(0, match.start() - 24):match.start()]
+            tokens.append(
+                {
+                    "raw": match.group(0),
+                    "value": value,
+                    "unit": unit,
+                    "mg": mg,
+                    "equivalence": bool(_EQUIVALENCE.search(before)),
+                }
+            )
+        rows.append({"text": line, "tokens": tokens})
+    return rows
+
+
+def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", density_profile: str = "standard") -> dict:
+    """Parse a supplement label written as free text and run the deterministic checks on it.
+
+    The parser extracts the numeric lines, then applies AP-M01 (proprietary blend bound), AP-M02 (mass per
+    capsule against the fill window of the named capsule size and density profile), AP-M03 / AP-M08
+    (salt mass versus elemental mass, di-magnesium malate accepted up to its ceiling) and reports the
+    standardised extracts (mass x percentage). Dry-herb equivalence statements ('equiv. to 3,000 mg dry
+    root') and IU are not powder mass; on a salt line only the compound mass is counted, never the
+    elemental mass as well, so nothing is counted twice.
+    """
+    text = str(label_text or "")
+    if not text.strip():
+        return _result(
+            "INVALID",
+            ["AP-M01", "AP-M02", "AP-M03"],
+            {"validation_errors": [{"code": "EMPTY_LABEL", "message": "No label text was provided."}]},
+            ["The parser needs the label text as printed."],
+            ["An empty label carries no computation."],
+        )
+
+    rows = _label_rows(text)
+    if len(text) > 20000:
+        return _result(
+            "INVALID",
+            ["AP-M01"],
+            {"validation_errors": [{"code": "LABEL_TOO_LONG", "message": "The label text exceeds 20,000 characters."}]},
+            ["The parser accepts one label at a time."],
+            ["Split the document into label sections."],
+        )
+
+    statuses: list[str] = []
+    ap_codes: set[str] = set()
+    findings: list[dict] = []
+    counted_mg = 0.0
+    counted_lines = 0
+    stoichiometry_results: list[dict] = []
+    blend_results: list[dict] = []
+    extract_results: list[dict] = []
+    parsed_lines: list[dict] = []
+
+    for index, row in enumerate(rows):
+        line = row["text"]
+        if _MACRO_LINE.match(line):
+            continue
+        masses = [token for token in row["tokens"] if token["mg"] is not None]
+        if not masses:
+            continue
+        parsed_lines.append({"line": line, "amounts": [{"value": token["value"], "unit": token["unit"], "mg": round(token["mg"], 3)} for token in masses]})
+
+        # Standardised extract: the marker dose is the extract mass times the printed percentage.
+        for match in _EXTRACT_PERCENT.finditer(line):
+            percent = _label_number(match.group("pct"))
+            if 0 < percent <= 100 and masses:
+                extract_results.append(
+                    {
+                        "line": line,
+                        "extract_mg": round(masses[0]["mg"], 2),
+                        "percent": percent,
+                        "marker_mg": round(masses[0]["mg"] * percent / 100.0, 2),
+                    }
+                )
+                break
+
+        # Blend: the bound a_k <= W / k, with k read from the following quantity-free lines.
+        if _BLEND_WORD.search(line):
+            followers = 0
+            for following in rows[index + 1:]:
+                if following["tokens"]:
+                    break
+                if re.match(r"^(serving|supplement|other ingredients|amount per|% ?(daily|dv))", following["text"], re.IGNORECASE):
+                    break
+                if len(following["text"]) > 1:
+                    followers += 1
+            inline_after = line.split(masses[0]["raw"], 1)[-1]
+            inline_items = [part.strip() for part in re.split(r"[,;]", inline_after) if part.strip()] if "," in inline_after else []
+            count = max(len(inline_items), followers, 1)
+            blend = check_proprietary_blend(round(masses[0]["mg"], 3), count)
+            blend_results.append({"line": line, "ingredient_count": count, "result": blend})
+            findings.append({"rule": "blend", "status": blend["status"], "detail": blend["calculations"].get("reading", "")})
+            statuses.append(blend["status"])
+            ap_codes.update(blend["ap_codes"])
+
+        # Salt versus elemental mass: the salt name is resolved, then the compound and the elemental mass.
+        salt_key = _resolve_salt(line)
+        if salt_key is not None and len(masses) >= 2 and _ELEMENTAL_CUE.search(line):
+            # a salt mass is always larger than the elemental share it carries: the larger mass is the
+            # compound, the smaller one the elemental mass, whatever the order on the line
+            ordered = sorted((token["mg"] for token in masses), reverse=True)
+            compound = ordered[0]
+            elemental = ordered[1]
+            if elemental >= compound:
+                compound = masses[0]["mg"]
+                elemental = masses[1]["mg"]
+            result = check_stoichiometry(salt_key, round(compound, 3), round(elemental, 3))
+            stoichiometry_results.append(
+                {"line": line, "salt": salt_key, "compound_mg": round(compound, 2), "elemental_mg": round(elemental, 2), "result": result}
+            )
+            statuses.append(result["status"])
+            ap_codes.update(result["ap_codes"])
+            findings.append({"rule": "stoichiometry", "status": result["status"], "detail": result["calculations"].get("reading", "")})
+            # counted mass: the compound only, so the elemental mass is never counted twice
+            if not _EQUIVALENT_LINE.search(line):
+                counted_mg += compound
+                counted_lines += 1
+            continue
+
+        if _EQUIVALENT_LINE.search(line):
+            continue
+        # a token preceded by an equivalence cue belongs to a dry-herb equivalence statement, not to the fill
+        kept = [token for token in masses if not token["equivalence"]]
+        if kept:
+            counted_mg += sum(token["mg"] for token in kept)
+            counted_lines += 1
+
+    # Capsule fill: only for a two-piece hard capsule reading.
+    serving = _LABEL_SERVING.search(text)
+    capsules = int(serving.group("count")) if serving else None
+    form = serving.group("form").lower() if serving else ""
+    if capsules and ("capsule" in form or "caplet" in form or "tablet" in form or "gumm" in form or "scoop" in form or "softgel" in form):
+        dosage_form = "softgel" if "softgel" in form else ("tablet" if ("tablet" in form or "caplet" in form or "gumm" in form) else ("powder" if "scoop" in form else "hard_capsule"))
+        capsule = check_capsule_capacity(round(counted_mg, 3), capsules, dosage_form, capsule_size, density_profile)
+        statuses.append(capsule["status"])
+        ap_codes.update(capsule["ap_codes"])
+        findings.append({"rule": "capsule_fill", "status": capsule["status"], "detail": capsule["calculations"].get("reading", "")})
+    else:
+        capsule = None
+
+    status = _worst(statuses) if statuses else "PASS"
+    calculations = {
+        "lines_parsed": parsed_lines,
+        "counted_powder_mg": round(counted_mg, 3),
+        "counted_lines": counted_lines,
+        "capsules_per_serving": capsules,
+        "capsule_size": str(capsule_size or "00"),
+        "density_profile": str(density_profile or "standard").lower(),
+        "capsule": capsule["calculations"] if capsule else None,
+        "blends": [
+            {
+                "line": entry["line"],
+                "ingredient_count": entry["ingredient_count"],
+                "bounds": entry["result"]["calculations"].get("bounds", []),
+            }
+            for entry in blend_results
+        ],
+        "stoichiometry": [
+            {"salt": entry["salt"], "theoretical_max_mg": entry["result"]["calculations"].get("theoretical_max_mg"), "status": entry["result"]["status"]}
+            for entry in stoichiometry_results
+        ],
+        "standardised_extracts": extract_results,
+        "findings": findings,
+    }
+    return _result(
+        status,
+        sorted(ap_codes) or ["AP-M01"],
+        calculations,
+        [
+            "AP-M01: a_k <= W / k for a descending list of k ingredients in a proprietary blend.",
+            "AP-M02: fill window = capsule volume (mL) x bulk density (g/mL); size 0 = 0.68 mL, 00 = 0.95 mL, 000 = 1.37 mL.",
+            "AP-M03 / AP-M08: elemental share ceilings of the reference salts, di-magnesium malate accepted up to 23% magnesium.",
+        ],
+        [
+            "The parser reads the printed text: a missing percentage leaves the marker dose unknown, and a dry-herb equivalence is never powder mass.",
+            "The counted mass is the sum of the printed masses, equivalence statements excluded; on a salt line only the compound mass counts.",
+            "IU is a biological activity unit, not a mass: it is kept in the parsed lines and excluded from the powder mass.",
+        ],
+    )
+
+
+TOOLS["parse_and_audit_label_text"] = parse_and_audit_label_text

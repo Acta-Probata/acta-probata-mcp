@@ -1,7 +1,7 @@
 ---
 name: acta-probata-forensics
-description: Use when auditing a supplement label, certificate of analysis or micronutrient stack. Runs seven deterministic forensics tools over the AP-M taxonomy.
-version: 1.0.0
+description: Use when auditing a supplement label, certificate of analysis or micronutrient stack. Runs eight deterministic forensics tools over the AP-M taxonomy.
+version: 1.1.0
 license: MIT
 metadata:
   source: actaprobata.org
@@ -10,14 +10,15 @@ metadata:
 
 # Acta Probata forensics — how to audit a supplement document
 
-You have seven deterministic tools behind the `acta-probata-mcp` server. Each one answers a question of
-arithmetic or of regulatory status and returns a status (`PASS`, `INFO`, `WARN`, `CRITICAL`), the AP-M
+You have eight deterministic tools behind the `acta-probata-mcp` server. Each one answers a question of
+arithmetic or of regulatory status and returns a status (`PASS`, `INFO`, `WARN`, `CRITICAL`, `INVALID` when the input is rejected), the AP-M
 specifications it rests on, the calculation it performed, its primary sources and its limitations.
 
 ## When to call which tool
 
 | The user gives you | Call | Read the status as |
 | --- | --- | --- |
+| A whole label printed as free text | `parse_and_audit_label_text` | Counted powder mass per capsule against the fill window (AP-M02), proprietary blend bounds (AP-M01), salt versus elemental mass (AP-M03, AP-M08), standardised extract percentages; equivalence statements and IU are not powder mass |
 | A label line "Magnesium bisglycinate 1000 mg providing 141 mg elemental magnesium" | `check_stoichiometry` | `WARN` means the ratio is arithmetically impossible for that salt; `INFO` on a malate means compatible with di-magnesium malate |
 | A proprietary blend of W mg with N ingredients | `check_proprietary_blend` | The bound `a_k <= W / k`; an `INFO`, never an accusation |
 | A capsule serving of X mg in N capsules | `check_capsule_capacity` | `WARN` above the fill window of the stated size and density; the assumptions are printed back |

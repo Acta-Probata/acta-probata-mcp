@@ -9,11 +9,12 @@ from acta_probata_mcp.tools import (
     check_heavy_metals_loq,
     check_proprietary_blend,
     check_stoichiometry,
+    parse_and_audit_label_text,
     verify_opencoa_document,
 )
 
 
-def test_seven_tools_are_exported():
+def test_eight_tools_are_exported():
     assert sorted(TOOLS) == [
         "audit_micronutrient_stack",
         "check_capsule_capacity",
@@ -21,6 +22,7 @@ def test_seven_tools_are_exported():
         "check_heavy_metals_loq",
         "check_proprietary_blend",
         "check_stoichiometry",
+        "parse_and_audit_label_text",
         "verify_opencoa_document",
     ]
 
@@ -389,3 +391,76 @@ def test_stoichiometry_negative_elemental_mass_is_invalid():
 def test_heavy_metals_negative_result_is_invalid():
     result = check_heavy_metals_loq("lead", 2, 0.1, result_mg_kg=-1)
     assert result["status"] == "INVALID"
+
+
+# ---------------------------------------------------------------------------
+# 8 · Free-text label parser (parse_and_audit_label_text)
+# ---------------------------------------------------------------------------
+
+LABEL = """Serving size: 2 capsules
+Magnesium bisglycinate 585 mg (providing 82.5 mg elemental magnesium)
+Proprietary Blend 900 mg
+Ashwagandha root
+Rhodiola extract
+Eleuthero root
+Green tea extract 1000 mg (20% EGCG)
+Botanical extract 20:1 (equiv. to 300 mg dry root) 250 mg
+Vitamin D3 25 ug (1,000 IU)
+"""
+
+
+def test_label_parser_counts_powder_mass_without_equivalence_or_iu_double_count():
+    result = parse_and_audit_label_text(LABEL)
+    counts = result["calculations"]
+    # 585 (salt, compound only) + 900 (blend) + 1000 (extract) + 0.025 (vitamin D3); the 250 mg
+    # equivalence line and the IU value are not powder mass, the elemental 82.5 mg is not counted twice
+    assert counts["counted_powder_mg"] == 2485.025
+    assert counts["capsules_per_serving"] == 2
+    assert counts["capsule"]["mg_per_capsule"] == 1242.5
+    assert counts["capsule"]["window_max_mg"] == 760.0
+    assert any(finding["rule"] == "capsule_fill" and finding["status"] == "WARN" for finding in counts["findings"])
+
+
+def test_label_parser_reads_salt_pair_and_keeps_the_malate_exception():
+    bisglycinate = parse_and_audit_label_text("Magnesium bisglycinate 585 mg (providing 82.5 mg elemental magnesium)")
+    entry = bisglycinate["calculations"]["stoichiometry"][0]
+    assert entry["salt"] == "magnesium_bisglycinate"
+    assert entry["status"] == "INFO"
+    assert entry["theoretical_max_mg"] == 82.48
+
+    malate = parse_and_audit_label_text("Di-Magnesium Malate 800 mg (providing 176 mg magnesium)")
+    malate_entry = malate["calculations"]["stoichiometry"][0]
+    assert "malate" in malate_entry["salt"]
+    assert malate_entry["status"] != "WARN"
+
+    inflated = parse_and_audit_label_text("Magnesium bisglycinate 100 mg (providing 90 mg elemental magnesium)")
+    assert inflated["calculations"]["stoichiometry"][0]["status"] == "WARN"
+    assert inflated["status"] in ("WARN", "CRITICAL")
+
+
+def test_label_parser_reports_standardised_extracts_and_blend_bounds():
+    result = parse_and_audit_label_text(LABEL)
+    extract = result["calculations"]["standardised_extracts"][0]
+    assert extract["percent"] == 20.0
+    assert extract["marker_mg"] == 200.0
+    blend = result["calculations"]["blends"][0]
+    assert blend["ingredient_count"] == 3
+    assert blend["bounds"][0]["max_mg"] == 900.0
+    assert blend["bounds"][-1]["max_mg"] == 300.0
+
+
+def test_label_parser_handles_a_clean_capsule_as_pass_and_an_empty_text_as_invalid():
+    clean = parse_and_audit_label_text("Serving size: 2 capsules\nMagnesium bisglycinate 600 mg (providing 84.6 mg elemental magnesium)")
+    assert clean["status"] in ("PASS", "INFO")
+    assert clean["calculations"]["capsule"]["mg_per_capsule"] == 300.0
+
+    empty = parse_and_audit_label_text("   ")
+    assert empty["status"] == "INVALID"
+    assert empty["calculations"]["validation_errors"][0]["code"] == "EMPTY_LABEL"
+
+
+def test_label_parser_handles_a_powder_serving_without_capsule_window():
+    powder = parse_and_audit_label_text("Serving size: 1 scoop\nSpirulina 2000 mg\nChlorella 1500 mg")
+    assert powder["calculations"]["counted_powder_mg"] == 3500.0
+    capsule = powder["calculations"].get("capsule") or {}
+    assert capsule.get("dosage_form") == "powder"

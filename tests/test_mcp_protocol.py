@@ -13,6 +13,7 @@ EXPECTED_TOOLS = {
     "check_heavy_metals_loq",
     "check_eu_regulatory_status",
     "audit_micronutrient_stack",
+    "parse_and_audit_label_text",
     "verify_opencoa_document",
 }
 
@@ -31,7 +32,7 @@ def _resource_text(items):
     return first.text if hasattr(first, "text") else first.content
 
 
-def test_list_tools_exposes_the_seven_tools():
+def test_list_tools_exposes_the_eight_tools():
     server = build_server()
     tools = _run(server.list_tools())
     assert {tool.name for tool in tools} == EXPECTED_TOOLS
@@ -50,13 +51,14 @@ def test_call_tool_returns_a_json_payload_for_each_tool():
         "check_eu_regulatory_status": {"ingredient_name": "beta-NMN", "daily_dose_mg": 300},
         "audit_micronutrient_stack": {"items": [{"name": "Zinc", "dose": 30, "unit": "mg"}], "jurisdiction": "EU"},
         "verify_opencoa_document": {"document": {"schema_version": "1.0.0", "document_id": "d", "scope": "finished_product", "product": {}, "laboratory": {}, "assays": []}},
+        "parse_and_audit_label_text": {"label_text": "Serving size: 1 capsule\nZinc 15 mg"},
     }
     assert set(calls) == EXPECTED_TOOLS
     for name, arguments in calls.items():
         result = _run(server.call_tool(name, arguments))
         text = _blocks(result)[0].text
         payload = json.loads(text)
-        assert payload["status"] in ("PASS", "INFO", "WARN", "CRITICAL"), name
+        assert payload["status"] in ("PASS", "INFO", "WARN", "CRITICAL", "INVALID"), name
         assert payload["ap_codes"], name
         assert payload["calculations"], name
         assert payload["evidence_basis"], name

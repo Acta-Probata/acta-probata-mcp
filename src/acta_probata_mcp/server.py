@@ -1,4 +1,4 @@
-"""Model Context Protocol server (stdio) exposing the seven forensic tools and two resources.
+"""Model Context Protocol server (stdio) exposing the eight forensic tools and two resources.
 
 Works with the mcp 1.x and 2.x SDKs: the server class is called FastMCP in 1.x and MCPServer in 2.x.
 No tool performs a network request, so the server runs offline and answers deterministically.
@@ -21,7 +21,7 @@ from . import resources as _resources
 from . import tools as T
 
 INSTRUCTIONS = (
-    "Deterministic forensic tools for dietary supplement documents: mineral stoichiometry (AP-M03, AP-M08), "
+    "Deterministic forensic tools for dietary supplement documents: free-text label parsing and audit (AP-M01, AP-M02, AP-M03, AP-M08), mineral stoichiometry (AP-M03, AP-M08), "
     "proprietary blend bounds (AP-M01), capsule fill physics (AP-M02), heavy metals and limits of quantification "
     "(AP-M05, AP-M13), European regulatory status (AP-M33, AP-M35, AP-M36), micronutrient stack audit (AP-M35) "
     "and OpenCOA document verification (AP-M04, AP-M11, AP-M15). Every tool is a pure function: no network access, "
@@ -31,7 +31,7 @@ INSTRUCTIONS = (
 
 def build_server():
     try:  # mcp >= 2 accepts a version argument on the server object
-        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version="1.0.0")
+        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version="1.1.0")
     except TypeError:  # mcp 1.x
         server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS)
 
@@ -81,6 +81,10 @@ def build_server():
     def verify_opencoa_document(document: dict) -> dict:
         return T.verify_opencoa_document(document)
 
+    @server.tool(description="Parse a supplement label written as free text and audit it: proprietary blend bounds (AP-M01), counted mass per capsule against the fill window (AP-M02), salt versus elemental mass (AP-M03, AP-M08), standardised extract percentages. Dry-herb equivalence statements and IU are not powder mass.")
+    def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", density_profile: str = "standard") -> dict:
+        return T.parse_and_audit_label_text(label_text, capsule_size, density_profile)
+
     @server.resource(_resources.TAXONOMY_URI, name="ap-m-taxonomy", description="The 42 published AP-M specifications with canonical URLs.", mime_type="application/json")
     def taxonomy() -> str:
         return _resources.taxonomy_resource()
@@ -100,13 +104,13 @@ def main(argv: list | None = None) -> int:
         prog="acta-probata-mcp",
         description="Deterministic forensic tools for dietary supplement documents, exposed over the Model Context Protocol (stdio).",
     )
-    parser.add_argument("--version", action="version", version="acta-probata-mcp 1.0.0")
+    parser.add_argument("--version", action="version", version="acta-probata-mcp 1.1.0")
     parser.add_argument("--catalogue", action="store_true", help="print the tool catalogue as JSON and exit")
     args = parser.parse_args(argv)
     if args.catalogue:
         catalogue = {
             "name": "acta-probata-mcp",
-            "version": "1.0.0",
+            "version": "1.1.0",
             "tools": sorted(T.TOOLS),
             "resources": [_resources.TAXONOMY_URI, _resources.OPENCOA_URI],
             "specifications": sorted(SPEC_URL),
