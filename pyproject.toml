@@ -1,6 +1,6 @@
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,15 +9,32 @@ version = "1.1.2"
 description = "Model Context Protocol server exposing eight deterministic forensic tools for dietary supplement documents, aligned with the AP-M taxonomy of actaprobata.org."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Acta Probata", email = "editorial@actaprobata.org" }]
-keywords = ["mcp", "forensics", "dietary-supplements", "opencoa"]
+keywords = ["mcp", "forensics", "dietary-supplements", "opencoa", "model-context-protocol"]
 classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
-  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering",
+  "Topic :: Scientific/Engineering :: Chemistry",
 ]
 dependencies = ["mcp>=1.2"]
+
+[project.urls]
+Homepage = "https://actaprobata.org/"
+Documentation = "https://actaprobata.org/standards/opencoa/"
+Repository = "https://github.com/Acta-Probata/acta-probata-mcp"
+Issues = "https://github.com/Acta-Probata/acta-probata-mcp/issues"
+Changelog = "https://actaprobata.org/corrections-log/"
+Benchmark = "https://actaprobata.org/benchmark/"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
@@ -27,9 +44,6 @@ acta-probata-mcp = "acta_probata_mcp.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-acta_probata_mcp = ["../skills/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover - mcp 1.x
 
 from .constants import SPEC_URL
 from . import resources as _resources
-from . import tools as T
+from . import __version__, tools as T
 
 INSTRUCTIONS = (
     "Deterministic forensic tools for dietary supplement documents: free-text label parsing and audit (AP-M01, AP-M02, AP-M03, AP-M08), mineral stoichiometry (AP-M03, AP-M08), "
@@ -104,7 +104,7 @@ def main(argv: list | None = None) -> int:
         prog="acta-probata-mcp",
         description="Deterministic forensic tools for dietary supplement documents, exposed over the Model Context Protocol (stdio).",
     )
-    parser.add_argument("--version", action="version", version="acta-probata-mcp 1.1.0")
+    parser.add_argument("--version", action="version", version=f"acta-probata-mcp {__version__}")
     parser.add_argument("--catalogue", action="store_true", help="print the tool catalogue as JSON and exit")
     args = parser.parse_args(argv)
     if args.catalogue:
