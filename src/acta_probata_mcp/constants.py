@@ -236,7 +236,7 @@ NATIONAL_LIMITS = {
         "values": {"vitamin_b6": 4.2, "zinc": 15.0, "vitamin_d": 50.0, "selenium": 82.5, "iron": 28.0, "folate": 400.0, "magnesium": 562.5, "vitamin_a": 1200.0},
     },
     "ch": {
-        "label": "Switzerland binding statutory maximum (VNem RS 817.022.14)",
+        "label": "Switzerland binding statutory maximum (VNem RS 817.022.14); provitamin A cap 1 360 ug RE = 8.16 mg beta-carotene with the European factor 1 ug RE = 6 ug (Directive 2008/100/EC)",
         "binding": True,
         "values": {"vitamin_b6": 15.0, "zinc": 5.3, "vitamin_d": 70.0, "selenium": 165.0, "iron": 21.0, "folate": 750.0, "magnesium": 375.0, "vitamin_a": 0.0, "beta_carotene": 8.16},
     },

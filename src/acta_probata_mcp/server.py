@@ -31,7 +31,7 @@ INSTRUCTIONS = (
 
 def build_server():
     try:  # mcp >= 2 accepts a version argument on the server object
-        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version="1.1.1")
+        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version="1.1.2")
     except TypeError:  # mcp 1.x
         server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS)
 
@@ -110,7 +110,7 @@ def main(argv: list | None = None) -> int:
     if args.catalogue:
         catalogue = {
             "name": "acta-probata-mcp",
-            "version": "1.1.1",
+            "version": "1.1.2",
             "tools": sorted(T.TOOLS),
             "resources": [_resources.TAXONOMY_URI, _resources.OPENCOA_URI],
             "specifications": sorted(SPEC_URL),

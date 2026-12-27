@@ -720,8 +720,10 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
         interactions.append("Vitamin K with a vitamin K antagonist: a clinician should be consulted; the interaction is not a dosage question.")
     if totals.get("beta_carotene", 0.0) >= 7.0:
         interactions.append(
-            "Beta-carotene at or above 7 mg per day: France DGCCRF reference with the smokers advisory; EFSA (2012) and ANSES advise "
-            "against high-dose beta-carotene supplements in smokers and former smokers. Provitamin A is excluded from the EFSA retinol UL."
+            "Beta-carotene at or above 7 mg per day: France DGCCRF 7 mg/day is a non-binding advisory (smoker precaution), never a "
+            "statutory ceiling; EFSA (2012) and ANSES advise against high-dose beta-carotene supplements in smokers and former smokers. "
+            "Swiss VNem caps provitamin A at 1 360 ug RE equivalent = 8.16 mg using the European factor 1 ug RE = 6 ug beta-carotene "
+            "(Directive 2008/100/EC), distinct from the US RAE factors. Provitamin A is excluded from the EFSA retinol UL."
         )
     for marker in ("piperine", "berberine", "st. john", "saint john"):
         if marker in str([item.get("name") for item in items if isinstance(item, dict)]).lower():

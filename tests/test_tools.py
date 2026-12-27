@@ -510,6 +510,11 @@ def test_beta_carotene_france_7_mg_is_a_non_binding_advisory_with_the_smokers_no
     assert calc["comparisons"]["beta_carotene"]["national_binding"] is False
     assert calc["comparisons"]["beta_carotene"]["national_verdict"] == "EXCEEDS_NON_BINDING_ADVISORY"
     assert any("smokers" in text for text in calc["interactions"])
+    advisory = next(text for text in calc["interactions"] if "Beta-carotene" in text)
+    assert "non-binding advisory (smoker precaution)" in advisory
+    assert "never a statutory ceiling" in advisory
+    assert "1 ug RE = 6 ug" in advisory
+    assert "8.16 mg" in advisory
 
 
 def test_beta_carotene_in_iu_is_refused_with_unconvertible_unit_and_not_totalled():
