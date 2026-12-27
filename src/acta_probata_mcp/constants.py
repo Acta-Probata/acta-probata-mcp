@@ -236,7 +236,10 @@ NATIONAL_LIMITS = {
         "values": {"vitamin_b6": 0.9, "zinc": 6.5, "vitamin_d": 20.0, "selenium": 40.0, "iron": 6.0, "folate": 200.0, "magnesium": 250.0},
     },
     "fr": {
-        "label": "France DGCCRF/DGAL benchmark (non-binding, ANSES saisine 2023-SA-0165)",
+        "label": (
+            "France DGCCRF sanitary recommendations CA_Internet_RS_Nutriments.pdf (non-binding; the Arrêté du 9 mai 2006 "
+            "is partially annulled by Conseil d'État n° 295235 of 27 April 2011; ANSES saisine 2023-SA-0165 is consultative)"
+        ),
         "binding": False,
         "values": {"vitamin_b6": 12.5, "zinc": 15.0, "vitamin_d": 50.0, "selenium": 150.0, "iron": 14.0, "folate": 500.0, "magnesium": 360.0},
     },
