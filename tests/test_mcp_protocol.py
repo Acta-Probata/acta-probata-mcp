@@ -1,0 +1,111 @@
+
+"""Real protocol exchange: the server lists its tools, calls each one and reads both resources."""
+
+import asyncio
+import json
+
+from acta_probata_mcp.server import build_server
+
+EXPECTED_TOOLS = {
+    "check_stoichiometry",
+    "check_proprietary_blend",
+    "check_capsule_capacity",
+    "check_heavy_metals_loq",
+    "check_eu_regulatory_status",
+    "audit_micronutrient_stack",
+    "verify_opencoa_document",
+}
+
+
+def _run(coroutine):
+    return asyncio.run(coroutine)
+
+
+def _blocks(result):
+    """mcp 1.x returns a list of content blocks, mcp 2.x a CallToolResult."""
+    return result.content if hasattr(result, "content") else result
+
+
+def _resource_text(items):
+    first = items[0]
+    return first.text if hasattr(first, "text") else first.content
+
+
+def test_list_tools_exposes_the_seven_tools():
+    server = build_server()
+    tools = _run(server.list_tools())
+    assert {tool.name for tool in tools} == EXPECTED_TOOLS
+    for tool in tools:
+        assert tool.description and len(tool.description) > 20
+        assert tool.inputSchema.get("type") == "object"
+
+
+def test_call_tool_returns_a_json_payload_for_each_tool():
+    server = build_server()
+    calls = {
+        "check_stoichiometry": {"salt_type": "magnesium bisglycinate", "compound_mg": 1000, "elemental_mg": 141},
+        "check_proprietary_blend": {"total_blend_mg": 1000, "ingredient_count": 5, "target_rank": 2},
+        "check_capsule_capacity": {"total_active_mg": 700, "capsule_count": 1, "capsule_size": "00"},
+        "check_heavy_metals_loq": {"metal": "lead", "daily_serving_g": 2, "loq_mg_kg": 0.05, "below_loq": True},
+        "check_eu_regulatory_status": {"ingredient_name": "beta-NMN", "daily_dose_mg": 300},
+        "audit_micronutrient_stack": {"items": [{"name": "Zinc", "dose": 30, "unit": "mg"}], "jurisdiction": "EU"},
+        "verify_opencoa_document": {"document": {"schema_version": "1.0.0", "document_id": "d", "scope": "finished_product", "product": {}, "laboratory": {}, "assays": []}},
+    }
+    assert set(calls) == EXPECTED_TOOLS
+    for name, arguments in calls.items():
+        result = _run(server.call_tool(name, arguments))
+        text = _blocks(result)[0].text
+        payload = json.loads(text)
+        assert payload["status"] in ("PASS", "INFO", "WARN", "CRITICAL"), name
+        assert payload["ap_codes"], name
+        assert payload["calculations"], name
+        assert payload["evidence_basis"], name
+        assert payload["limitations"], name
+        assert payload["canonical_urls"], name
+        assert all(url.startswith("https://actaprobata.org/specs/ap-m") for url in payload["canonical_urls"]), name
+
+
+def test_call_tool_unknown_name_is_reported_not_raised():
+    server = build_server()
+    try:
+        result = _run(server.call_tool("does_not_exist", {}))
+    except Exception as error:  # the SDK may raise a tool error; both paths are acceptable
+        assert "does_not_exist" in str(error) or "Unknown" in str(error)
+    else:
+        text = "".join(block.text for block in _blocks(result))
+        assert "does_not_exist" in text or "unknown" in text.lower()
+
+
+def test_list_resources_and_read_both():
+    server = build_server()
+    resources = _run(server.list_resources())
+    uris = {str(resource.uri) for resource in resources}
+    assert uris == {"actaprobata://taxonomy/ap-m", "actaprobata://standards/opencoa"}
+
+    taxonomy = _run(server.read_resource("actaprobata://taxonomy/ap-m"))
+    payload = json.loads(_resource_text(taxonomy))
+    assert payload["count"] == 42
+    assert payload["published"] == 42
+    assert payload["scheduled"] == 0
+    assert payload["specifications"][0]["id"] == "AP-M01"
+    assert payload["specifications"][-1]["id"] == "AP-M42"
+    assert all(entry["canonical_url"].startswith("https://actaprobata.org/specs/") for entry in payload["specifications"])
+
+    opencoa = _run(server.read_resource("actaprobata://standards/opencoa"))
+    text = _resource_text(opencoa)
+    meta = json.loads(text)
+    assert meta["doi"] == "10.5281/zenodo.25690121"
+    assert meta["release_archived"] == "1.0.0"
+    assert meta["validator_patch"] == "1.0.1"
+    assert meta["next_minor"] == "1.1.0"
+
+
+def test_cli_catalogue_lists_the_tools(capsys):
+    from acta_probata_mcp.server import main
+
+    exit_code = main(["--catalogue"])
+    assert exit_code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert set(output["tools"]) == EXPECTED_TOOLS
+    assert output["resources"] == ["actaprobata://taxonomy/ap-m", "actaprobata://standards/opencoa"]
+    assert len(output["specifications"]) == 42

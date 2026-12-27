@@ -1,0 +1,36 @@
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "acta-probata-mcp"
+version = "1.0.0"
+description = "Model Context Protocol server exposing seven deterministic forensic tools for dietary supplement documents, aligned with the AP-M taxonomy of actaprobata.org."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Acta Probata", email = "editorial@actaprobata.org" }]
+keywords = ["mcp", "forensics", "dietary-supplements", "opencoa"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Scientific/Engineering",
+]
+dependencies = ["mcp>=1.2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+acta-probata-mcp = "acta_probata_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+acta_probata_mcp = ["../skills/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

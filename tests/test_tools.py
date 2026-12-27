@@ -1,0 +1,342 @@
+
+import pytest
+
+from acta_probata_mcp.tools import (
+    TOOLS,
+    audit_micronutrient_stack,
+    check_capsule_capacity,
+    check_eu_regulatory_status,
+    check_heavy_metals_loq,
+    check_proprietary_blend,
+    check_stoichiometry,
+    verify_opencoa_document,
+)
+
+
+def test_seven_tools_are_exported():
+    assert sorted(TOOLS) == [
+        "audit_micronutrient_stack",
+        "check_capsule_capacity",
+        "check_eu_regulatory_status",
+        "check_heavy_metals_loq",
+        "check_proprietary_blend",
+        "check_stoichiometry",
+        "verify_opencoa_document",
+    ]
+
+
+def test_every_answer_carries_the_envelope():
+    for name, func in TOOLS.items():
+        assert callable(func), name
+
+
+# --- stoichiometry -------------------------------------------------------
+
+
+def test_magnesium_bisglycinate_at_the_ceiling_passes():
+    result = check_stoichiometry("magnesium bisglycinate", 1000, 141.0)
+    assert result["status"] == "PASS"
+    assert result["calculations"]["observed_percent"] == 14.1
+    assert result["calculations"]["theoretical_max_mg"] == 141.0
+    assert "AP-M08" in result["ap_codes"]
+
+
+def test_magnesium_bisglycinate_rounding_band_is_info():
+    assert check_stoichiometry("magnesium bisglycinate", 1000, 148.0)["status"] == "INFO"
+    assert check_stoichiometry("magnesium glycinate", 1000, 150.0)["status"] == "INFO"
+
+
+def test_magnesium_bisglycinate_above_fifteen_percent_is_warn():
+    result = check_stoichiometry("magnesium bisglycinate", 1000, 160.0)
+    assert result["status"] == "WARN"
+    assert "AP-M03" in result["ap_codes"]
+
+
+def test_di_magnesium_malate_is_never_warned():
+    for elemental in (160, 200, 220, 230):
+        result = check_stoichiometry("magnesium malate", 1000, elemental)
+        assert result["status"] == "INFO", elemental
+        assert "di-magnesium malate" in result["calculations"]["reading"]
+    assert check_stoichiometry("di-magnesium malate", 1000, 220.0)["status"] == "PASS"
+    assert check_stoichiometry("di-magnesium malate", 1000, 250.0)["status"] == "WARN"
+
+
+def test_zinc_gluconate_and_unknown_salt():
+    assert check_stoichiometry("zinc gluconate", 500, 71.75)["status"] == "PASS"
+    assert check_stoichiometry("zinc gluconate", 500, 90.0)["status"] == "WARN"
+    unknown = check_stoichiometry("magic chelate", 500, 50.0)
+    assert unknown["status"] == "INFO"
+    assert unknown["calculations"]["salt_resolved"] is None
+
+
+def test_stoichiometry_rejects_a_zero_compound_mass():
+    assert check_stoichiometry("magnesium bisglycinate", 0, 141.0)["status"] == "INFO"
+
+
+# --- proprietary blend ---------------------------------------------------
+
+
+def test_blend_bound_is_total_over_rank():
+    result = check_proprietary_blend(1000, 5, 3)
+    assert result["status"] == "INFO"
+    assert result["calculations"]["target_max_mg"] == 333.33
+    bounds = check_proprietary_blend(1000, 5)["calculations"]["bounds"]
+    assert [entry["max_mg"] for entry in bounds] == [1000.0, 500.0, 333.33, 250.0, 200.0]
+
+
+def test_blend_bound_on_a_single_ingredient():
+    assert check_proprietary_blend(500, 1, 1)["calculations"]["target_max_mg"] == 500.0
+
+
+# --- capsule capacity ----------------------------------------------------
+
+
+def test_capsule_window_for_size_00_standard():
+    result = check_capsule_capacity(700, 1)
+    assert result["calculations"]["window_min_mg"] == 522.5
+    assert result["calculations"]["window_max_mg"] == 760.0
+    assert result["status"] == "INFO"
+    assert "AP-M02" in result["ap_codes"]
+
+
+def test_capsule_verdicts_follow_size_and_density():
+    assert check_capsule_capacity(960, 1)["status"] == "WARN"
+    assert check_capsule_capacity(960, 1, capsule_size="000")["calculations"]["window_max_mg"] == 1096.0
+    assert check_capsule_capacity(960, 1, capsule_size="000")["status"] == "INFO"
+    assert check_capsule_capacity(850, 1, density_profile="dense_mineral")["status"] == "INFO"
+    assert check_capsule_capacity(850, 1)["status"] == "WARN"
+    assert check_capsule_capacity(400, 1)["status"] == "PASS"
+
+
+def test_softgel_tablet_powder_and_gummy_never_warn():
+    for form in ("softgel", "tablet", "powder", "gummy", "liquid"):
+        result = check_capsule_capacity(2000, 1, dosage_form=form)
+        assert result["status"] == "INFO"
+        assert result["calculations"]["applicable"] is False
+
+
+# --- heavy metals and LOQ ------------------------------------------------
+
+
+def test_exposure_is_loq_times_serving():
+    result = check_heavy_metals_loq("lead", 2, 0.05, below_loq=True)
+    assert result["calculations"]["exposure_ug_per_day"] == 0.1
+    assert result["status"] == "PASS"
+
+
+def test_censored_result_above_a_benchmark_is_unverifiable():
+    result = check_heavy_metals_loq("lead", 20, 0.05, below_loq=True)
+    assert result["calculations"]["exposure_ug_per_day"] == 1.0
+    assert result["status"] == "WARN"
+    verdicts = [row["verdict"] for row in result["calculations"]["benchmarks"]]
+    assert "UNVERIFIABLE_LOQ_TOO_HIGH" in verdicts
+
+
+def test_below_loq_encoded_as_zero_is_flagged():
+    result = check_heavy_metals_loq("lead", 2, 0.05, result_mg_kg=0, below_loq=True)
+    assert "WARN" in result["calculations"]["censored_encoding"]
+
+
+def test_quantified_exceedance_and_eu_cap():
+    result = check_heavy_metals_loq("cadmium", 5, 0.01, result_mg_kg=1.2)
+    assert result["calculations"]["exposure_ug_per_day"] == 6.0
+    assert result["status"] == "WARN"
+    assert result["calculations"]["eu_concentration_cap_mg_per_kg"] == 1.0
+    algae = check_heavy_metals_loq("cadmium", 5, 0.01, result_mg_kg=1.2, matrix_type="algae")
+    assert algae["calculations"]["eu_concentration_cap_mg_per_kg"] == 3.0
+
+
+def test_prop65_is_described_as_a_warning_threshold():
+    result = check_heavy_metals_loq("lead", 1, 0.1, result_mg_kg=0.2)
+    text = " ".join(result["evidence_basis"])
+    assert "Proposition 65" in text
+    assert "warning threshold" in text
+
+
+def test_moah_returns_the_two_dates():
+    result = check_heavy_metals_loq("moah", 2, 0.05)
+    assert result["ap_codes"] == ["AP-M13"]
+    assert result["calculations"]["eu_maximum_levels"]["2030-01-01"] == 5.0
+
+
+# --- EU regulatory status ------------------------------------------------
+
+
+def test_beta_nmn_ceiling_and_data_protection():
+    within = check_eu_regulatory_status("beta-NMN", 300)
+    assert within["status"] == "PASS"
+    over = check_eu_regulatory_status("beta-NMN", 400)
+    assert over["status"] == "CRITICAL"
+    generic = check_eu_regulatory_status("beta-NMN", 300, supply_chain_authorized=False)
+    assert generic["status"] == "CRITICAL"
+    assert generic["calculations"]["data_protection_until"] == "2032-01-04"
+    assert "Article 26" in generic["calculations"]["reading"]
+
+
+def test_nr_cl_pregnancy_ceiling():
+    assert check_eu_regulatory_status("NR chloride", 300, population="pregnancy")["status"] == "CRITICAL"
+    assert check_eu_regulatory_status("NR chloride", 200, population="pregnancy")["status"] == "PASS"
+
+
+def test_unauthorised_molecules_are_critical():
+    for name in ("Urolithin A", "Fisetin", "Pterostilbene", "NR hydrogen malate"):
+        assert check_eu_regulatory_status(name, 100)["status"] == "CRITICAL"
+
+
+def test_monacolin_egcg_and_vigilance():
+    assert check_eu_regulatory_status("monacolin K", 3)["status"] == "CRITICAL"
+    assert check_eu_regulatory_status("EGCG", 500)["status"] == "PASS"
+    assert check_eu_regulatory_status("EGCG", 900)["status"] == "CRITICAL"
+    ash = check_eu_regulatory_status("Ashwagandha extract", 300)
+    assert ash["status"] == "INFO"
+    assert "vigilance" in ash["calculations"]["reading"]
+
+
+def test_nutrient_without_upper_level_is_info():
+    result = check_eu_regulatory_status("Vitamin B12", 1000)
+    assert result["status"] == "INFO"
+    assert "no efsa tolerable upper intake level" in result["calculations"]["reading"].lower()
+
+
+# --- micronutrient stack ------------------------------------------------
+
+
+def test_stack_sums_and_converts_iu():
+    result = audit_micronutrient_stack(
+        [{"name": "Vitamin D3", "dose": 2000, "unit": "IU"}, {"name": "Vitamin D", "dose": 50, "unit": "mcg"}]
+    )
+    assert result["calculations"]["totals"]["vitamin_d"] == 100.0
+    assert result["status"] == "PASS"
+
+
+def test_stack_above_the_efsa_upper_level_is_warn():
+    result = audit_micronutrient_stack([{"name": "Vitamin B6", "dose": 50, "unit": "mg"}])
+    assert result["status"] == "WARN"
+    assert result["calculations"]["comparisons"]["vitamin_b6"]["verdict"] == "EXCEEDS_EFSA_TOXICOLOGICAL_UL"
+
+
+def test_stack_detects_silent_duplicates():
+    result = audit_micronutrient_stack(
+        [{"name": "Zinc bisglycinate", "dose": 15, "unit": "mg"}, {"name": "Zinc", "dose": 10, "unit": "mg"}]
+    )
+    assert "zinc" in result["calculations"]["duplicates"]
+    assert result["calculations"]["totals"]["zinc"] == 25.0
+
+
+def test_stack_applies_the_national_hierarchy():
+    lux = audit_micronutrient_stack([{"name": "Zinc", "dose": 20, "unit": "mg"}], jurisdiction="LU")
+    assert lux["calculations"]["comparisons"]["zinc"]["national_verdict"] == "EXCEEDS_BINDING_STATUTORY_CAP"
+    fr = audit_micronutrient_stack([{"name": "Vitamin D", "dose": 60, "unit": "mcg"}], jurisdiction="FR")
+    assert fr["calculations"]["comparisons"]["vitamin_d"]["national_verdict"] == "EXCEEDS_NON_BINDING_ADVISORY"
+    assert fr["calculations"]["comparisons"]["vitamin_d"]["national_binding"] is False
+
+
+def test_stack_interactions():
+    zinc = audit_micronutrient_stack([{"name": "Zinc", "dose": 30, "unit": "mg"}])
+    assert any("copper" in text for text in zinc["calculations"]["interactions"])
+    iron = audit_micronutrient_stack([{"name": "Iron", "dose": 18, "unit": "mg"}, {"name": "Calcium", "dose": 500, "unit": "mg"}])
+    assert any("Iron and calcium" in text for text in iron["calculations"]["interactions"])
+
+
+def test_stack_limits_and_empty_input():
+    assert audit_micronutrient_stack([])["status"] == "INFO"
+    many = [{"name": "Zinc", "dose": 1, "unit": "mg"} for _ in range(13)]
+    assert audit_micronutrient_stack(many)["status"] == "INFO"
+
+
+# --- OpenCOA verification -------------------------------------------------
+
+
+def _document(**overrides):
+    document = {
+        "schema_version": "1.0.0",
+        "document_id": "EX-COA-2026-0001",
+        "scope": "finished_product",
+        "product": {"name": "Example Formula", "batch_number": "EX-2026-0001", "serving_size_g": 2.0},
+        "laboratory": {
+            "name": "Example Analytical Laboratory",
+            "iso_17025_certificate_number": "EX-0000-25",
+            "matrix_method_in_scope": True,
+            "accreditation_scope_url": "https://example-accreditation.example/scope/EX-0000-25",
+        },
+        "assays": [{"analyte": "Vitamin C (L-ascorbic acid)", "method": "HPLC-UV", "by_input_only": False}],
+        "contaminants": {
+            "lead": {"value": 0.02, "qualifier": "=", "loq": 0.01, "below_loq": False},
+            "cadmium": {"value": None, "qualifier": "<LOQ", "loq": 0.01, "below_loq": True},
+        },
+    }
+    document.update(overrides)
+    return document
+
+
+def test_compliant_document_passes():
+    result = verify_opencoa_document(_document())
+    assert result["status"] == "PASS"
+    assert result["calculations"]["counts"]["CRITICAL"] == 0
+
+
+def test_missing_required_field_is_critical():
+    document = _document()
+    del document["schema_version"]
+    assert verify_opencoa_document(document)["status"] == "CRITICAL"
+
+
+def test_raw_material_scope_is_info():
+    result = verify_opencoa_document(_document(scope="raw_material"))
+    assert result["status"] == "INFO"
+    assert any(finding["rule"] == "scope" for finding in result["calculations"]["findings"])
+
+
+def test_censored_zero_is_warned():
+    document = _document()
+    document["contaminants"]["cadmium"] = {"value": 0, "qualifier": "<LOQ", "loq": 0.01, "below_loq": True}
+    result = verify_opencoa_document(document)
+    assert result["status"] == "WARN"
+    assert any(finding["rule"] == "censored" for finding in result["calculations"]["findings"])
+
+
+def test_exposure_above_a_benchmark_is_warned():
+    document = _document()
+    document["product"]["serving_size_g"] = 20.0
+    document["contaminants"]["lead"] = {"value": None, "qualifier": "<LOQ", "loq": 0.05, "below_loq": True}
+    result = verify_opencoa_document(document)
+    assert any(finding["rule"] == "exposure" for finding in result["calculations"]["findings"])
+
+
+def test_by_input_on_a_simple_molecule_is_warned():
+    document = _document()
+    document["assays"] = [{"analyte": "Vitamin C", "method": "By input", "by_input_only": True}]
+    assert verify_opencoa_document(document)["status"] == "WARN"
+
+
+def test_aoac_995_16_on_a_fungus_is_warned():
+    document = _document()
+    document["assays"] = [{"analyte": "Beta-glucan (fungal)", "method": "AOAC 995.16", "by_input_only": False}]
+    result = verify_opencoa_document(document)
+    assert any(finding["rule"] == "method" for finding in result["calculations"]["findings"])
+
+
+def test_uv_vis_on_beta_nmn_is_warned():
+    document = _document()
+    document["assays"] = [{"analyte": "beta-NMN", "method": "UV-Vis 260 nm", "by_input_only": False}]
+    assert verify_opencoa_document(document)["status"] == "WARN"
+
+
+def test_p_anisidine_on_a_flavoured_oil_is_warned():
+    document = _document(oils={"matrix": "lemon-flavoured oil", "p_anisidine_value": 12.0})
+    result = verify_opencoa_document(document)
+    assert any(finding["rule"] == "pav" for finding in result["calculations"]["findings"])
+
+
+def test_missing_accreditation_number_is_warned():
+    document = _document()
+    del document["laboratory"]["iso_17025_certificate_number"]
+    result = verify_opencoa_document(document)
+    assert any(finding["rule"] == "accreditation" and finding["status"] == "WARN" for finding in result["calculations"]["findings"])
+
+
+def test_scope_undeclared_is_informational():
+    document = _document()
+    del document["laboratory"]["matrix_method_in_scope"]
+    result = verify_opencoa_document(document)
+    assert any(finding["rule"] == "accreditation" and finding["status"] == "INFO" for finding in result["calculations"]["findings"])

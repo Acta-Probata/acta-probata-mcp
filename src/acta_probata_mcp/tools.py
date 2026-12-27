@@ -1,0 +1,812 @@
+"""Seven deterministic tools for the forensic audit of dietary supplement documents.
+
+Every tool is a pure function: no network access, no model call, no file read. Each answer is a
+dictionary with a status (PASS, INFO, WARN or CRITICAL), the AP-M specifications it rests on, the
+arithmetic it performed, the primary source of each constant, its limitations, and the canonical
+URLs of the specifications. The statuses describe a document or a computation, never a product.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Iterable, Mapping
+
+from .constants import (
+    BENCHMARK_BY_METAL,
+    CAPSULE_SIZES,
+    CEREAL_METHOD,
+    DENSITY_PROFILES,
+    DIMAGNESIUM_MALATE_CEILING,
+    EGCG_CAP_MG,
+    EU_CONCENTRATION_CAPS_MG_KG,
+    EXPOSURE_UG_PER_DAY,
+    EFSA_UL,
+    FUNGAL_METHOD,
+    IU_PER_UG_VITAMIN_D,
+    MINERAL_SALTS,
+    MOAH_CAPS,
+    MONACOLIN_PRIOR_CAP_MG,
+    MONACOLIN_PROHIBITION_DATE,
+    NATIONAL_LIMITS,
+    NATIONAL_VIGILANCES,
+    NOVEL_FOODS,
+    NOVEL_FOOD_ALIASES,
+    NOT_AUTHORISED_EU,
+    NUTRIENT_ALIASES,
+    PAV_INVALID_MARKERS,
+    ROUNDING_TOLERANCE,
+    SALT_ALIASES,
+    SIMPLE_MOLECULES,
+    SPEC_URL,
+    US_NAM_UL,
+    UG_RE_PER_IU_RETINOL,
+)
+
+STATUS_ORDER = {"PASS": 0, "INFO": 1, "WARN": 2, "CRITICAL": 3}
+MASS_TO_MG = {"mg": 1.0, "mcg": 0.001, "ug": 0.001, "µg": 0.001, "g": 1000.0}
+MASS_TO_UG = {"mg": 1000.0, "mcg": 1.0, "ug": 1.0, "µg": 1.0, "g": 1_000_000.0}
+
+
+def _worst(statuses: Iterable[str]) -> str:
+    values = list(statuses)
+    if not values:
+        return "PASS"
+    return max(values, key=lambda status: STATUS_ORDER.get(status, 0))
+
+
+def _urls(*codes: str) -> list:
+    return [SPEC_URL[code] for code in codes if code in SPEC_URL]
+
+
+def _result(status: str, ap_codes: list, calculations: dict, evidence: list, limitations: list) -> dict:
+    return {
+        "status": status,
+        "ap_codes": ap_codes,
+        "calculations": calculations,
+        "evidence_basis": evidence,
+        "limitations": limitations,
+        "canonical_urls": _urls(*[code.split()[0].rstrip(",") for code in ap_codes]),
+    }
+
+
+def _round(value: float, digits: int = 2) -> float:
+    return float(round(value + 0.0, digits))
+
+
+# ---------------------------------------------------------------------------
+# 1 · Stoichiometry of a mineral salt (AP-M03, AP-M08)
+# ---------------------------------------------------------------------------
+
+
+def _resolve_salt(salt_type: str):
+    key = str(salt_type or "").strip().lower().replace("_{", "").replace(" (3:2)", "")
+    if key in MINERAL_SALTS:
+        return key
+    if key in SALT_ALIASES:
+        return SALT_ALIASES[key]
+    for alias in sorted(SALT_ALIASES, key=len, reverse=True):
+        if alias in key:
+            return SALT_ALIASES[alias]
+    return None
+
+
+def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float) -> dict:
+    """Compare the labelled elemental mass with the theoretical share of the named salt.
+
+    Di-magnesium malate (CAS 671197-50-5) is accepted up to 23% magnesium and is never flagged.
+    """
+    key = _resolve_salt(salt_type)
+    if key is None:
+        return _result(
+            "INFO",
+            ["AP-M08"],
+            {"salt_resolved": None},
+            ["AP-M08 lists the anhydrous elemental share of the reference salts."],
+            [f"Salt not recognised: {salt_type}. Supported keys: {', '.join(sorted(MINERAL_SALTS))}."],
+        )
+    if not isinstance(compound_mg, (int, float)) or not isinstance(elemental_mg, (int, float)) or compound_mg <= 0:
+        return _result(
+            "INFO",
+            ["AP-M03"],
+            {"salt_resolved": key},
+            ["The ratio needs a positive compound mass and an elemental mass."],
+            ["Provide compound_mg > 0 and elemental_mg >= 0."],
+        )
+    salt = MINERAL_SALTS[key]
+    percent = salt["percent"]
+    observed = 100.0 * elemental_mg / compound_mg
+    theoretical = compound_mg * percent / 100.0
+    rows = [
+        {"salt": key, "name": salt["name"], "formula": salt["formula"], "hydration": salt["hydration"], "theoretical_percent": percent},
+    ]
+    calculations = {
+        "compound_mg": compound_mg,
+        "elemental_mg": elemental_mg,
+        "observed_percent": _round(observed),
+        "theoretical_max_mg": _round(theoretical),
+        "ratio_observed_over_theoretical": _round(observed / percent, 3) if percent else None,
+        "table": rows,
+    }
+    evidence = [
+        f"AP-M08: {salt['name']} ({salt['formula']}, {salt['hydration']}) carries {percent}% elemental {salt['element']}.",
+        "AP-M03: a mineral salt cannot carry more of the element than its anhydrous formula allows, beyond a rounding margin.",
+    ]
+    limitations = [
+        "The calculation assumes the anhydrous form printed on the label; a hydrate lowers the share and is reported here as a lower ceiling, never as a breach.",
+        "A ratio below the ceiling is consistent; it does not prove the salt identity, which needs a barcode or an HPTLC fingerprint on the raw material.",
+    ]
+    if observed <= percent:
+        status = "PASS"
+        note = "Observed share is at or below the theoretical ceiling of the named salt."
+    elif "malate" in key:
+        if observed <= DIMAGNESIUM_MALATE_CEILING:
+            status = "INFO"
+            note = (
+                "Observed share is above monomagnesium malate (15.54%) and within the di-magnesium malate "
+                f"ceiling (22.05% average, accepted to {DIMAGNESIUM_MALATE_CEILING}% Mg). Compatible with "
+                "di-magnesium malate, CAS 671197-50-5: never a breach."
+            )
+        else:
+            status = "WARN"
+            note = "Observed share is above the di-magnesium malate ceiling of 23% magnesium: the arithmetic is not possible for any malate salt."
+    else:
+        upper = 15.00 if key == "magnesium_bisglycinate" else percent * ROUNDING_TOLERANCE
+        if observed <= upper:
+            status = "INFO"
+            note = f"Observed share is slightly above the theoretical ceiling (rounded label value); within the tolerance of {_round(upper)}%."
+        else:
+            status = "WARN"
+            note = (
+                f"Observed share {_round(observed)}% exceeds the ceiling {percent}% of {salt['name']} "
+                f"(tolerance {_round(upper)}%): the elemental mass cannot come from this quantity of the compound."
+            )
+    calculations["reading"] = note
+    return _result(status, ["AP-M03", "AP-M08"], calculations, evidence, limitations)
+
+
+# ---------------------------------------------------------------------------
+# 2 · Proprietary blend bounds (AP-M01)
+# ---------------------------------------------------------------------------
+
+
+def check_proprietary_blend(total_blend_mg: float, ingredient_count: int, target_rank: int | None = None) -> dict:
+    """Compute the strict bound a_k <= W / k for a descending list of k ingredients."""
+    total = float(total_blend_mg or 0)
+    count = int(ingredient_count or 0)
+    if total <= 0 or count <= 0:
+        return _result(
+            "INFO",
+            ["AP-M01"],
+            {"total_blend_mg": total, "ingredient_count": count},
+            ["The bound needs a positive blend mass and a positive ingredient count."],
+            ["Provide total_blend_mg > 0 and ingredient_count >= 1."],
+        )
+    bounds = [{"rank": rank, "max_mg": _round(total / rank, 2)} for rank in range(1, count + 1)]
+    calculations: dict[str, Any] = {"total_blend_mg": total, "ingredient_count": count, "bounds": bounds}
+    status = "INFO"
+    if target_rank is not None:
+        rank = int(target_rank)
+        if 1 <= rank <= count:
+            bound = total / rank
+            calculations["target_rank"] = rank
+            calculations["target_max_mg"] = _round(bound)
+            calculations["share_of_blend_percent"] = _round(100.0 * bound / total, 2)
+            calculations["reading"] = (
+                f"A descending list of {count} ingredients under a {total:g} mg blend cannot carry more than "
+                f"{_round(bound)} mg for the ingredient at rank {rank} (W / k)."
+            )
+            status = "INFO"
+        else:
+            calculations["reading"] = f"target_rank {rank} is outside 1..{count}."
+    else:
+        calculations["reading"] = (
+            f"Bounds a_k <= W / k computed for k = 1..{count}: the first ingredient is capped at {_round(total)} mg "
+            f"and the last at {_round(total / count)} mg."
+        )
+    return _result(
+        status,
+        ["AP-M01"],
+        calculations,
+        [
+            "AP-M01: in a descending list, a_k <= W / k follows from the sum of the k largest entries being at most W.",
+            "The Euclidean algorithm of the blend is arithmetic; it is neither a finding of non-compliance nor a safety statement.",
+        ],
+        [
+            "A blend is a legal labelling practice in several jurisdictions: the bound is a documentary reading, not an accusation.",
+            "The bound assumes the list is in descending order, as most labels declare it.",
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3 · Capsule fill physics (AP-M02)
+# ---------------------------------------------------------------------------
+
+
+def check_capsule_capacity(
+    total_active_mg: float,
+    capsule_count: int,
+    dosage_form: str = "hard_capsule",
+    capsule_size: str = "00",
+    density_profile: str = "standard",
+) -> dict:
+    """Compare the counted powder mass per capsule with the physical fill window."""
+    form = str(dosage_form or "hard_capsule").strip().lower()
+    count = int(capsule_count or 0)
+    total = float(total_active_mg or 0)
+    if form != "hard_capsule":
+        return _result(
+            "INFO",
+            ["AP-M02"],
+            {"dosage_form": form, "total_active_mg": total, "capsule_count": count, "applicable": False},
+            ["AP-M02 governs two-piece hard capsules: the fill window does not apply to a softgel, a tablet, a powder, a gummy or a liquid."],
+            ["No capacity verdict is issued for this dosage form; the physical check of a softgel shell or of a tablet die is a different measurement."],
+        )
+    size_key = str(capsule_size or "00")
+    if size_key not in CAPSULE_SIZES:
+        size_key = "00"
+    density_key = str(density_profile or "standard").strip().lower()
+    if density_key not in DENSITY_PROFILES:
+        density_key = "standard"
+    size = CAPSULE_SIZES[size_key]
+    density = DENSITY_PROFILES[density_key]
+    window_min = _round(size["volume_ml"] * density["min"] * 1000.0, 1)
+    window_max = _round(size["volume_ml"] * density["max"] * 1000.0, 1)
+    per_capsule = total / count if count > 0 else None
+    calculations: dict[str, Any] = {
+        "dosage_form": form,
+        "capsule_size": size_key,
+        "volume_ml": size["volume_ml"],
+        "density_profile": density_key,
+        "density_min_g_per_ml": density["min"],
+        "density_max_g_per_ml": density["max"],
+        "window_min_mg": window_min,
+        "window_max_mg": window_max,
+        "total_active_mg": total,
+        "capsule_count": count,
+        "mg_per_capsule": _round(per_capsule, 1) if per_capsule is not None else None,
+    }
+    if per_capsule is None:
+        return _result("INFO", ["AP-M02"], calculations, ["AP-M02: window = volume (mL) x bulk density (g/mL)."], ["capsule_count must be positive."])
+    assumptions = (
+        f"{size['label']} capsule ({size['volume_ml']} mL) at an assumed bulk density of {density['min']} to "
+        f"{density['max']} g/mL ({density['label']})"
+    )
+    if per_capsule > window_max:
+        status = "WARN"
+        reading = (
+            f"{_round(per_capsule, 1)} mg/capsule exceeds the physical fill window of a {assumptions}: "
+            f"{window_min} to {window_max} mg. The counted mass may include a dry-herb equivalence, or a larger capsule, "
+            "or a denser powder is implied."
+        )
+    elif per_capsule >= window_min:
+        status = "INFO"
+        reading = (
+            f"{_round(per_capsule, 1)} mg/capsule is inside the fill window of a {assumptions}: {window_min} to "
+            f"{window_max} mg. The upper part of the range requires the assumed density to be met."
+        )
+    else:
+        status = "PASS"
+        reading = (
+            f"{_round(per_capsule, 1)} mg/capsule is below the fill window floor of {window_min} mg for a {assumptions}."
+        )
+    calculations["reading"] = reading
+    return _result(
+        status,
+        ["AP-M02"],
+        calculations,
+        [
+            "AP-M02: fill window = capsule volume (mL) x bulk density (g/mL); size 0 = 0.68 mL, size 00 = 0.95 mL, size 000 = 1.37 mL.",
+            "Standard / botanical band 0.55 to 0.80 g/mL; high-density mineral band 0.85 to 1.00 g/mL, before any flow excipient.",
+        ],
+        [
+            "The window is an assumption made explicit: a denser powder can hold more and a lighter one less.",
+            "Dry-herb equivalence statements ('equiv. to 3,000 mg dry root') are not powder mass and must be excluded from the count.",
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4 · Heavy metals, LOQ and left-censored results (AP-M05, AP-M13)
+# ---------------------------------------------------------------------------
+
+
+def check_heavy_metals_loq(
+    metal: str,
+    daily_serving_g: float,
+    loq_mg_kg: float,
+    result_mg_kg: float | None = None,
+    below_loq: bool = False,
+    matrix_type: str = "standard",
+) -> dict:
+    """Compute the daily exposure at the reported result and compare with the benchmarks and the EU caps."""
+    name = str(metal or "").strip().lower()
+    aliases = {"pb": "lead", "cd": "cadmium", "hg": "mercury", "as": "arsenic", "mehg": "methylmercury", "moah": "moah"}
+    name = aliases.get(name, name)
+    serving = float(daily_serving_g or 0)
+    loq = float(loq_mg_kg or 0)
+    if serving <= 0 or loq <= 0:
+        return _result(
+            "INFO",
+            ["AP-M05"],
+            {"metal": name, "daily_serving_g": serving, "loq_mg_kg": loq},
+            ["The exposure arithmetic needs a positive serving mass and a positive LOQ."],
+            ["Provide daily_serving_g > 0 and loq_mg_kg > 0."],
+        )
+    if name == "moah":
+        exposure = loq * serving if below_loq else float(result_mg_kg or 0) * serving
+        return _result(
+            "INFO",
+            ["AP-M13"],
+            {
+                "metal": "moah",
+                "exposure_ug_per_day": _round(exposure, 2),
+                "maximum_level_mg_per_kg_left_censored": loq,
+                "eu_maximum_levels": MOAH_CAPS,
+                "reading": "MOAH maximum level: 10.0 mg/kg from 1 January 2027, 5.0 mg/kg from 1 January 2030 (Commission Regulation (EU) 2026/2695).",
+            },
+            ["Commission Regulation (EU) 2026/2695 sets the MOAH maximum levels from January 2027."],
+            ["The cap depends on the marketing date; state it explicitly."],
+        )
+    benchmarks = BENCHMARK_BY_METAL.get(name)
+    if not benchmarks:
+        return _result("INFO", ["AP-M05"], {"metal": name}, ["Supported metals: lead, cadmium, mercury, methylmercury, arsenic."], [f"Metal not recognised: {metal}."])
+    findings = []
+    if below_loq and result_mg_kg == 0:
+        findings.append("WARN")
+    if below_loq and result_mg_kg is None:
+        exposure = loq * serving
+    else:
+        exposure = float(result_mg_kg or 0) * serving
+    worst = "PASS"
+    rows = []
+    for key, label in benchmarks:
+        threshold = EXPOSURE_UG_PER_DAY[key]
+        if exposure > threshold:
+            status = "WARN" if not below_loq else "WARN"
+            verdict = "EXCEEDS_THRESHOLD" if not below_loq else "UNVERIFIABLE_LOQ_TOO_HIGH"
+        else:
+            status = "PASS"
+            verdict = "COMPLIANCE_VERIFIABLE"
+        worst = _worst([worst, status])
+        rows.append({"benchmark": key, "label": label, "threshold_ug_per_day": threshold, "verdict": verdict, "status": status})
+    eu_cap = None
+    if name in EU_CONCENTRATION_CAPS_MG_KG:
+        eu_cap = EU_CONCENTRATION_CAPS_MG_KG["cadmium_algae"] if name == "cadmium" and matrix_type in ("algae", "bivalve") else EU_CONCENTRATION_CAPS_MG_KG[name]
+        comparing = loq if below_loq else float(result_mg_kg or 0)
+        if comparing > eu_cap:
+            worst = _worst([worst, "WARN"])
+    if name == "arsenic" and exposure > EXPOSURE_UG_PER_DAY["usp_inorganic_arsenic"]:
+        findings.append("speciesation_required")
+    calculations = {
+        "metal": name,
+        "daily_serving_g": serving,
+        "loq_mg_kg": loq,
+        "result_mg_kg": result_mg_kg,
+        "below_loq": bool(below_loq),
+        "matrix_type": matrix_type,
+        "exposure_ug_per_day": _round(exposure, 2),
+        "benchmarks": rows,
+        "eu_concentration_cap_mg_per_kg": eu_cap,
+        "censored_encoding": (
+            "WARN: a left-censored result (< LOQ) encoded as numeric zero is not a zero: encode null with qualifier '<LOQ'"
+            if below_loq and result_mg_kg == 0
+            else "acceptable"
+        ),
+    }
+    calculations["reading"] = (
+        f"Maximum non-excluded exposure E = {('LOQ' if below_loq else 'result')} x serving = {_round(exposure, 2)} ug/day."
+    )
+    evidence = [
+        "AP-M05: E = concentration x serving; 1 mg/kg in a 1 g serving is 1 ug/day.",
+        "California Proposition 65 lead MADL 0.5 ug/day is a warning threshold under California law, never a federal prohibition.",
+        "USP <2232>: lead 5, cadmium 5, inorganic arsenic 15, total mercury 15, methylmercury 2 ug/day; speciation by HPLC-ICP-MS when total arsenic is above 15 ug/day.",
+        "Commission Regulation (EU) 2023/915: lead 3.0, cadmium 1.0 (3.0 for algae and bivalves), mercury 0.10 mg/kg in food supplements.",
+    ]
+    limitations = [
+        "An exposure above a benchmark is a reference exceedance, not by itself a legal breach: the applicable rule depends on the jurisdiction and on the matrix.",
+        "A censored result (< LOQ) cannot prove compliance when LOQ x serving is above the benchmark; it proves that the method could not decide.",
+    ]
+    return _result(worst, ["AP-M05", "AP-M13"], calculations, evidence, limitations)
+
+
+# ---------------------------------------------------------------------------
+# 5 · European regulatory status (AP-M33, AP-M35, AP-M36)
+# ---------------------------------------------------------------------------
+
+
+def _resolve_novel(name: str):
+    key = str(name or "").strip().lower()
+    if key in NOVEL_FOODS:
+        return key
+    if key in NOVEL_FOOD_ALIASES:
+        return NOVEL_FOOD_ALIASES[key]
+    for alias, target in NOVEL_FOOD_ALIASES.items():
+        if key == alias or key.startswith(alias + " ") or alias in key:
+            return target
+    return None
+
+
+def check_eu_regulatory_status(
+    ingredient_name: str,
+    daily_dose_mg: float | None = None,
+    population: str = "adult",
+    supply_chain_authorized: bool | None = None,
+) -> dict:
+    """Return the Union status of an ingredient: novel food ceiling, data protection, Annex III, vigilance."""
+    name = str(ingredient_name or "").strip().lower()
+    pop = str(population or "adult").strip().lower()
+    calculations: dict[str, Any] = {"ingredient": ingredient_name, "daily_dose_mg": daily_dose_mg, "population": pop, "supply_chain_authorized": supply_chain_authorized}
+    limitations = [
+        "The ceiling applies to the population named in the Union list; a food supplement sold in the Union must also satisfy the general food law.",
+        "A national vigilance notice is not a Union prohibition: it is reported as a national signal.",
+    ]
+    # Annex III substances
+    if "monacolin" in name or "red yeast" in name:
+        calculations.update(
+            {
+                "union_status": "Annex III Part A",
+                "prohibition_date": MONACOLIN_PROHIBITION_DATE,
+                "prior_cap_mg_per_day": MONACOLIN_PRIOR_CAP_MG,
+                "reading": (
+                    "Commission Regulation (EU) 2026/2677 applies from 29 December 2026: monacolins from red yeast rice "
+                    "are prohibited. Before that date the restriction capped monacolin K at 3 mg per day."
+                ),
+            }
+        )
+        return _result(
+            "CRITICAL",
+            ["AP-M36"],
+            calculations,
+            ["Regulation (EC) No 1925/2006, Annex III; Commission Regulation (EU) 2026/2677."],
+            limitations,
+        )
+    if "egcg" in name or "green tea" in name:
+        calculations.update(
+            {
+                "union_status": "Annex III Part B",
+                "cap_mg_per_day": EGCG_CAP_MG,
+                "reading": (
+                    f"EGCG is restricted to {EGCG_CAP_MG:g} mg per day with mandatory warnings (Commission Regulation (EU) 2022/2340)."
+                    if daily_dose_mg is None or daily_dose_mg <= EGCG_CAP_MG
+                    else f"{daily_dose_mg} mg exceeds the {EGCG_CAP_MG:g} mg per day ceiling."
+                ),
+            }
+        )
+        status = "PASS" if daily_dose_mg is None or daily_dose_mg <= EGCG_CAP_MG else "CRITICAL"
+        return _result(status, ["AP-M36"], calculations, ["Commission Regulation (EU) 2022/2340, Annex III Part B."], limitations)
+    # Not authorised molecules
+    for blocked in NOT_AUTHORISED_EU:
+        if blocked in name:
+            calculations.update(
+                {
+                    "union_status": "not authorised",
+                    "reading": f"{blocked} does not appear in the Union list of Implementing Regulation (EU) 2017/2470.",
+                }
+            )
+            return _result(
+                "CRITICAL",
+                ["AP-M33"],
+                calculations,
+                ["Regulation (EU) 2015/2283: a novel food needs an authorisation before it is placed on the Union market."],
+                limitations,
+            )
+    # Novel foods
+    key = _resolve_novel(name)
+    if key:
+        spec = NOVEL_FOODS[key]
+        ceiling = spec["max_per_day"]
+        if key == "nr_cl" and pop in ("pregnancy", "pregnant"):
+            ceiling = spec["pregnancy_max_per_day"]
+        calculations.update(
+            {
+                "novel_food": key,
+                "authorising_regulation": spec.get("authorising"),
+                "ceiling_mg_per_day": ceiling,
+                "unit": spec.get("unit", "mg"),
+            }
+        )
+        status = "PASS"
+        reading = f"Within the {ceiling} mg per day ceiling of {spec.get('authorising')}."
+        if daily_dose_mg is not None and daily_dose_mg > ceiling:
+            status = "CRITICAL"
+            reading = f"{daily_dose_mg} mg exceeds the binding ceiling of {ceiling} mg per day ({spec.get('authorising')})."
+        if key == "beta_nmn":
+            calculations["data_protection_until"] = spec["data_protection_until"]
+            if supply_chain_authorized is False:
+                status = "CRITICAL"
+                reading = (
+                    "A generic third-party beta-NMN application before 4 January 2032 falls under the data protection of "
+                    "Article 26 of Regulation (EU) 2015/2283 for the authorised applicant."
+                )
+        if key == "l_ergothioneine":
+            reading += " The authorisation covers the synthetic form only."
+        calculations["reading"] = reading
+        return _result(
+            status,
+            ["AP-M33"],
+            calculations,
+            [
+                "Regulation (EU) 2015/2283 and the Union list of Implementing Regulation (EU) 2017/2470.",
+                "Article 26: five years of data protection may be granted for newly developed data.",
+            ],
+            limitations,
+        )
+    # National vigilance and upper levels
+    for substance, note in NATIONAL_VIGILANCES.items():
+        if substance in name:
+            calculations.update({"union_status": "national vigilance only", "vigilance": note, "reading": note})
+            return _result(
+                "INFO",
+                ["AP-M36"],
+                calculations,
+                ["National competent authority notices; a Union prohibition would appear in Annex III."],
+                limitations,
+            )
+    nutrient = NUTRIENT_ALIASES.get(name)
+    if nutrient and daily_dose_mg is not None:
+        ul = EFSA_UL.get(nutrient, {}).get("ul")
+        calculations.update({"nutrient": nutrient, "efsa_ul_adult": ul, "unit": EFSA_UL.get(nutrient, {}).get("unit")})
+        if ul is None:
+            calculations["reading"] = f"No EFSA tolerable upper intake level is established for {EFSA_UL.get(nutrient, {}).get('label', nutrient)}."
+            return _result("INFO", ["AP-M35"], calculations, ["EFSA summary report v11, August 2025."], limitations)
+        status = "CRITICAL" if daily_dose_mg > ul else "PASS"
+        calculations["reading"] = (
+            f"{daily_dose_mg} exceeds the EFSA upper level of {ul} {EFSA_UL[nutrient]['unit']} for adults."
+            if daily_dose_mg > ul
+            else f"{daily_dose_mg} is within the EFSA upper level of {ul} {EFSA_UL[nutrient]['unit']}."
+        )
+        return _result(status, ["AP-M35"], calculations, ["EFSA summary report v11, August 2025."], limitations)
+    return _result(
+        "INFO",
+        ["AP-M33"],
+        calculations,
+        ["No Union novel food entry, no Annex III entry and no vigilance notice match the name given."],
+        ["An ingredient outside this index may still be a novel food; the Union list is the reference, not this table."],
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6 · Micronutrient stack audit (AP-M35)
+# ---------------------------------------------------------------------------
+
+
+def _nutrient_of(name: str):
+    key = str(name or "").strip().lower()
+    if key in NUTRIENT_ALIASES:
+        return NUTRIENT_ALIASES[key]
+    for alias, target in NUTRIENT_ALIASES.items():
+        if key == alias or key.startswith(alias + " "):
+            return target
+    return None
+
+
+def _to_canonical(amount: float, unit: str, nutrient: str):
+    unit = str(unit or "mg").strip().lower()
+    if unit == "iu":
+        if nutrient == "vitamin_d":
+            return amount / IU_PER_UG_VITAMIN_D, "ug"
+        if nutrient == "vitamin_a":
+            return amount * UG_RE_PER_IU_RETINOL, "ug RE"
+        return None, None
+    spec = EFSA_UL.get(nutrient, {"unit": "mg"})
+    target = spec.get("unit", "mg")
+    if target == "ug":
+        if unit in MASS_TO_UG:
+            return amount * MASS_TO_UG[unit], "ug"
+        return None, None
+    if unit in MASS_TO_MG:
+        return amount * MASS_TO_MG[unit], "mg"
+    return None, None
+
+
+def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
+    """Sum up to twelve products, convert IU, flag duplicates, compare with the upper levels and interactions."""
+    if not isinstance(items, list) or not items:
+        return _result("INFO", ["AP-M35"], {"items": 0}, ["Provide a list of items, each with name, dose and unit."], ["An empty stack carries no computation."])
+    if len(items) > 12:
+        return _result("INFO", ["AP-M35"], {"items": len(items)}, ["The audit accepts up to twelve products."], ["Split the stack into groups of twelve."])
+    totals: dict[str, float] = {}
+    sources: dict[str, list] = {}
+    notes: list[str] = []
+    unconverted: list[str] = []
+    for item in items:
+        name = item.get("name") if isinstance(item, dict) else None
+        nutrient = _nutrient_of(name or "")
+        if not nutrient:
+            continue
+        try:
+            dose = float(item.get("dose"))
+            servings = float(item.get("servings", 1) or 1)
+        except (TypeError, ValueError):
+            continue
+        amount, unit = _to_canonical(dose * servings, item.get("unit", "mg"), nutrient)
+        if amount is None:
+            unconverted.append(str(name))
+            continue
+        totals[nutrient] = round(totals.get(nutrient, 0.0) + amount, 3)
+        sources.setdefault(nutrient, []).append(str(name))
+    duplicates = {nutrient: names for nutrient, names in sources.items() if len(names) > 1}
+    findings = []
+    comparisons = {}
+    confirmations = []
+    for nutrient, amount in totals.items():
+        spec = EFSA_UL.get(nutrient, {})
+        ul = spec.get("ul")
+        unit = spec.get("unit")
+        entry = {"daily": amount, "unit": unit, "efsa_ul_adult": ul, "us_nams_ul": US_NAM_UL.get(nutrient, {}).get("ul")}
+        if ul is not None:
+            entry["ratio_to_efsa_ul"] = _round(amount / ul, 2)
+            if amount > ul:
+                findings.append("WARN")
+                entry["verdict"] = "EXCEEDS_EFSA_TOXICOLOGICAL_UL"
+                confirmations.append(f"{spec.get('label', nutrient)}: {amount} {unit} per day exceeds the EFSA upper level of {ul} {unit}.")
+            else:
+                entry["verdict"] = "WITHIN_EFSA_UL"
+        else:
+            entry["verdict"] = "NO_EFSA_UL"
+        national = NATIONAL_LIMITS.get(str(jurisdiction).lower())
+        if national and nutrient in national.get("values", {}):
+            limit = national["values"][nutrient]
+            entry["national_reference"] = limit
+            entry["national_binding"] = national["binding"]
+            if amount > limit:
+                if national["binding"]:
+                    findings.append("CRITICAL")
+                    entry["national_verdict"] = "EXCEEDS_BINDING_STATUTORY_CAP"
+                else:
+                    findings.append("INFO")
+                    entry["national_verdict"] = "EXCEEDS_NON_BINDING_ADVISORY"
+            else:
+                entry["national_verdict"] = "WITHIN_NATIONAL_REFERENCE"
+        comparisons[nutrient] = entry
+    interactions = []
+    if totals.get("zinc", 0) >= 25 and "copper" not in totals:
+        interactions.append("Zinc at 25 mg per day or more without copper: long-term copper status should be considered (AP-M35).")
+    if totals.get("iron", 0) > 0 and "calcium" in str([item.get("name") for item in items if isinstance(item, dict)]).lower():
+        interactions.append("Iron and calcium in the same stack: mutual inhibition of absorption when taken together.")
+    if any("vitamin k" in str(item.get("name", "")).lower() for item in items if isinstance(item, dict)):
+        interactions.append("Vitamin K with a vitamin K antagonist: a clinician should be consulted; the interaction is not a dosage question.")
+    for marker in ("piperine", "berberine", "st. john", "saint john"):
+        if marker in str([item.get("name") for item in items if isinstance(item, dict)]).lower():
+            interactions.append(f"{marker} in the stack: enzyme and transporter interaction risk; national vigilance notice where applicable.")
+    status = _worst(findings) if findings else "PASS"
+    calculations = {
+        "jurisdiction": str(jurisdiction).upper(),
+        "items": len(items),
+        "totals": totals,
+        "duplicates": duplicates,
+        "comparisons": comparisons,
+        "interactions": interactions,
+        "unconverted": unconverted,
+        "reading": " ".join(confirmations) if confirmations else "No adult upper level is exceeded by the declared amounts.",
+    }
+    return _result(
+        status,
+        ["AP-M35"],
+        calculations,
+        [
+            "EFSA tolerable upper intake levels, summary report v11 (August 2025), all sources.",
+            "US NAM/IOM upper levels are reported for comparison only.",
+            "Binding national maxima: Luxembourg (August 2026) and Switzerland (VNem); BfR and French references are non-binding recommendations.",
+        ],
+        [
+            "An upper level is a toxicological reference, not a statutory ceiling: only a binding national or Union limit creates a legal breach.",
+            "The audit reads declared amounts; it does not measure the product and does not give medical advice.",
+            "ANSES saisine 2023-SA-0165 (cumin, curcumin and piperine) remains a consultative reading."
+            if jurisdiction and str(jurisdiction).upper() == "FR"
+            else "The audit reads declared amounts; it does not measure the product and does not give medical advice.",
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# 7 · OpenCOA document verification (AP-M04, AP-M11, AP-M12, AP-M15, AP-M17, AP-M30)
+# ---------------------------------------------------------------------------
+
+
+def verify_opencoa_document(document: Mapping[str, Any]) -> dict:
+    """Verify an OpenCOA v1.0.1 document against the deterministic rules."""
+    findings: list[dict] = []
+
+    def add(rule: str, status: str, message: str, spec: str = "AP-M04"):
+        findings.append({"rule": rule, "status": status, "message": message, "spec": spec})
+
+    if not isinstance(document, Mapping):
+        return _result("CRITICAL", ["AP-M04"], {"findings": [{"rule": "syntax", "status": "CRITICAL", "message": "document is not a JSON object"}]}, ["OpenCOA v1.0 schema"], ["Pass a parsed JSON object."])
+    for field in ("schema_version", "document_id", "scope", "product", "laboratory", "assays"):
+        if field not in document:
+            add("required", "CRITICAL", f"required field missing: {field}", "AP-M04")
+    if document.get("schema_version") and str(document.get("schema_version")) != "1.0.0":
+        add("schema_version", "WARN", "schema_version should read 1.0.0 for the v1.0.1 patch", "AP-M04")
+    scope = str(document.get("scope", "")).lower()
+    if scope == "raw_material":
+        add("scope", "INFO", "scope is raw_material: a raw material certificate is not evidence about the finished product", "AP-M11")
+    assays = document.get("assays") or []
+    for assay in assays if isinstance(assays, list) else []:
+        analyte = str(assay.get("analyte", "")).lower()
+        method = str(assay.get("method", ""))
+        if assay.get("by_input_only"):
+            if any(simple in analyte for simple in SIMPLE_MOLECULES):
+                add("assay", "WARN", f"by_input declared for the simple molecule {assay.get('analyte')}: a quantified assay is expected", "AP-M04")
+            else:
+                add("assay", "INFO", f"by_input on the botanical matrix {assay.get('analyte')} with a fingerprint on the finished lot", "AP-M04")
+        if "glucan" in analyte and "aoac 995.16" in method.lower():
+            add("method", "WARN", f"AOAC 995.16 is a cereal method; fungal beta-glucan requires {FUNGAL_METHOD}", "AP-M17")
+        if "beta-nmn" in analyte or "nmn" in analyte:
+            if "uv" in method.lower() and "hplc" not in method.lower():
+                add("method", "WARN", "UV-Vis alone cannot separate beta-NMN from nicotinamide produced by hydrolysis", "AP-M12")
+    contaminants = document.get("contaminants") or {}
+    serving = None
+    product = document.get("product") or {}
+    for candidate in ("serving_size_g", "daily_serving_mass_g"):
+        if isinstance(product.get(candidate), (int, float)):
+            serving = float(product[candidate])
+    if isinstance(contaminants, Mapping):
+        for metal, entry in contaminants.items():
+            if not isinstance(entry, Mapping):
+                continue
+            below = bool(entry.get("below_loq"))
+            value = entry.get("value")
+            loq = entry.get("loq")
+            if below and value == 0:
+                add("censored", "WARN", f"{metal}: a left-censored result (< LOQ) encoded as numeric zero; encode null with qualifier '<LOQ'", "AP-M05")
+            if below and isinstance(loq, (int, float)) and serving and metal in ("lead", "cadmium", "mercury", "arsenic"):
+                exposure = float(loq) * serving
+                key = "prop65_lead" if metal == "lead" else {"cadmium": "usp_cadmium", "mercury": "usp_total_mercury", "arsenic": "usp_inorganic_arsenic"}.get(metal, "prop65_lead")
+                threshold = EXPOSURE_UG_PER_DAY[key]
+                if exposure > threshold:
+                    add("exposure", "WARN", f"{metal}: LOQ x serving = {_round(exposure, 2)} ug/day is above the {key} benchmark of {threshold} ug/day", "AP-M05")
+            if metal == "arsenic" and isinstance(value, (int, float)) and serving and value * serving > EXPOSURE_UG_PER_DAY["usp_inorganic_arsenic"] and not entry.get("speciation_performed"):
+                add("exposure", "WARN", "total arsenic above 15 ug/day without speciation (HPLC-ICP-MS)", "AP-M05")
+        if "moah" in contaminants:
+            add("method", "INFO", "MOAH maximum level: 10.0 mg/kg from 1 January 2027, 5.0 mg/kg from 1 January 2030", "AP-M13")
+    laboratory = document.get("laboratory") or {}
+    if isinstance(laboratory, Mapping):
+        if not laboratory.get("iso_17025_certificate_number"):
+            add("accreditation", "WARN", "ISO/IEC 17025 certificate number missing", "AP-M15")
+        if "matrix_method_in_scope" not in laboratory:
+            add("accreditation", "INFO", "matrix_method_in_scope not declared: an accreditation number alone does not prove the matrix and method are in scope", "AP-M15")
+        elif laboratory.get("matrix_method_in_scope") is False:
+            add("accreditation", "WARN", "the laboratory declares the matrix or method outside the accreditation scope", "AP-M15")
+        if not laboratory.get("accreditation_scope_url"):
+            add("accreditation", "INFO", "accreditation_scope_url not declared", "AP-M15")
+    oils = document.get("oils") or document.get("oil") or {}
+    if isinstance(oils, Mapping):
+        matrix = str(oils.get("matrix", "")).lower()
+        if any(marker in matrix for marker in PAV_INVALID_MARKERS) and oils.get("p_anisidine_value") is not None:
+            add("pav", "WARN", f"p-anisidine value is analytically invalid on the {matrix} matrix (aromatic aldehydes and pigments absorb at 350 nm)", "AP-M30")
+    status = _worst([finding["status"] for finding in findings])
+    critical = sum(1 for f in findings if f["status"] == "CRITICAL")
+    warn = sum(1 for f in findings if f["status"] == "WARN")
+    info = sum(1 for f in findings if f["status"] == "INFO")
+    calculations = {
+        "findings": findings,
+        "counts": {"CRITICAL": critical, "WARN": warn, "INFO": info},
+        "rule_set": "OpenCOA v1.0.1",
+        "serving_size_g": serving,
+        "reading": f"{critical} critical, {warn} warning, {info} informational findings.",
+    }
+    return _result(
+        status,
+        ["AP-M04", "AP-M11", "AP-M15"],
+        calculations,
+        [
+            "OpenCOA v1.0.0 is the archived release (DOI 10.5281/zenodo.25690121); the v1.0.1 patch adds the left-censored rule, the exposure arithmetic and the accreditation scope fields.",
+            "ISO/IEC 17025:2017: an accreditation number is only meaningful with the scope that lists the matrix and the method.",
+        ],
+        [
+            "The verification reads the JSON document; it does not authenticate the PDF nor the sample.",
+            "A PASS is a documentary consistency statement, never a certification of the product.",
+        ],
+    )
+
+
+TOOLS = {
+    "check_stoichiometry": check_stoichiometry,
+    "check_proprietary_blend": check_proprietary_blend,
+    "check_capsule_capacity": check_capsule_capacity,
+    "check_heavy_metals_loq": check_heavy_metals_loq,
+    "check_eu_regulatory_status": check_eu_regulatory_status,
+    "audit_micronutrient_stack": audit_micronutrient_stack,
+    "verify_opencoa_document": verify_opencoa_document,
+}
