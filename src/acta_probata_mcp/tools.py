@@ -1,13 +1,14 @@
 """Seven deterministic tools for the forensic audit of dietary supplement documents.
 
 Every tool is a pure function: no network access, no model call, no file read. Each answer is a
-dictionary with a status (PASS, INFO, WARN or CRITICAL), the AP-M specifications it rests on, the
+dictionary with a status (PASS, INFO, WARN, CRITICAL or INVALID when the input is rejected), the AP-M specifications it rests on, the
 arithmetic it performed, the primary source of each constant, its limitations, and the canonical
 URLs of the specifications. The statuses describe a document or a computation, never a product.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Mapping
 
 from .constants import (
@@ -41,7 +42,7 @@ from .constants import (
     UG_RE_PER_IU_RETINOL,
 )
 
-STATUS_ORDER = {"PASS": 0, "INFO": 1, "WARN": 2, "CRITICAL": 3}
+STATUS_ORDER = {"PASS": 0, "INFO": 1, "WARN": 2, "CRITICAL": 3, "INVALID": 4}
 MASS_TO_MG = {"mg": 1.0, "mcg": 0.001, "ug": 0.001, "µg": 0.001, "g": 1000.0}
 MASS_TO_UG = {"mg": 1000.0, "mcg": 1.0, "ug": 1.0, "µg": 1.0, "g": 1_000_000.0}
 
@@ -110,6 +111,14 @@ def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float)
             {"salt_resolved": key},
             ["The ratio needs a positive compound mass and an elemental mass."],
             ["Provide compound_mg > 0 and elemental_mg >= 0."],
+        )
+    if not isinstance(elemental_mg, (int, float)) or elemental_mg < 0:
+        return _result(
+            "INVALID",
+            ["AP-M03"],
+            {"salt_resolved": key, "compound_mg": compound_mg, "elemental_mg": elemental_mg},
+            ["An elemental mass cannot be negative."],
+            ["Provide elemental_mg >= 0."],
         )
     salt = MINERAL_SALTS[key]
     percent = salt["percent"]
@@ -350,6 +359,14 @@ def check_heavy_metals_loq(
     benchmarks = BENCHMARK_BY_METAL.get(name)
     if not benchmarks:
         return _result("INFO", ["AP-M05"], {"metal": name}, ["Supported metals: lead, cadmium, mercury, methylmercury, arsenic."], [f"Metal not recognised: {metal}."])
+    if result_mg_kg is not None and (not isinstance(result_mg_kg, (int, float)) or result_mg_kg < 0):
+        return _result(
+            "INVALID",
+            ["AP-M05"],
+            {"metal": name, "daily_serving_g": serving, "loq_mg_kg": loq, "result_mg_kg": result_mg_kg},
+            ["A concentration cannot be negative."],
+            ["Provide result_mg_kg >= 0, or below_loq=true for a censored result."],
+        )
     findings = []
     if below_loq and result_mg_kg == 0:
         findings.append("WARN")
@@ -581,7 +598,9 @@ def _nutrient_of(name: str):
 
 
 def _to_canonical(amount: float, unit: str, nutrient: str):
-    unit = str(unit or "mg").strip().lower()
+    unit = str(unit or "").strip().lower()
+    if not unit:
+        return None, None
     if unit == "iu":
         if nutrient == "vitamin_d":
             return amount / IU_PER_UG_VITAMIN_D, "ug"
@@ -609,17 +628,37 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
     sources: dict[str, list] = {}
     notes: list[str] = []
     unconverted: list[str] = []
+    validation_errors: list[dict] = []
+    known_units = set(MASS_TO_MG) | set(MASS_TO_UG) | {"iu"}
     for item in items:
-        name = item.get("name") if isinstance(item, dict) else None
-        nutrient = _nutrient_of(name or "")
-        if not nutrient:
+        if not isinstance(item, dict):
+            validation_errors.append({"code": "INVALID_ITEM", "item": str(item), "message": "Each item must be an object with name, dose and unit."})
+            continue
+        name = item.get("name")
+        raw_unit = item.get("unit")
+        unit_text = str(raw_unit).strip().lower() if raw_unit is not None else ""
+        if not unit_text:
+            validation_errors.append({"code": "MISSING_UNIT", "item": str(name), "message": "No unit printed: the dose is never read as mg by default and the item is excluded from the totals."})
+            continue
+        if unit_text not in known_units:
+            validation_errors.append({"code": "UNKNOWN_UNIT", "item": str(name), "message": f"Unit '{raw_unit}' is not one of mg, mcg, ug, g or IU; the item is excluded from the totals."})
             continue
         try:
             dose = float(item.get("dose"))
-            servings = float(item.get("servings", 1) or 1)
+            servings = float(item.get("servings", 1) if item.get("servings") is not None else 1)
         except (TypeError, ValueError):
+            validation_errors.append({"code": "INVALID_DOSE", "item": str(name), "message": "The dose is missing or not a finite number; the item is excluded from the totals."})
             continue
-        amount, unit = _to_canonical(dose * servings, item.get("unit", "mg"), nutrient)
+        if not math.isfinite(dose) or not math.isfinite(servings):
+            validation_errors.append({"code": "INVALID_DOSE", "item": str(name), "message": "The dose or the serving count is not a finite number; the item is excluded."})
+            continue
+        if dose < 0 or servings < 0:
+            validation_errors.append({"code": "NEGATIVE_DOSE", "item": str(name), "message": f"Negative dose ({dose}) or serving count ({servings}) rejected; the item is excluded from the totals."})
+            continue
+        nutrient = _nutrient_of(name or "")
+        if not nutrient:
+            continue
+        amount, unit = _to_canonical(dose * servings, unit_text, nutrient)
         if amount is None:
             unconverted.append(str(name))
             continue
@@ -669,10 +708,11 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
     for marker in ("piperine", "berberine", "st. john", "saint john"):
         if marker in str([item.get("name") for item in items if isinstance(item, dict)]).lower():
             interactions.append(f"{marker} in the stack: enzyme and transporter interaction risk; national vigilance notice where applicable.")
-    status = _worst(findings) if findings else "PASS"
+    status = "INVALID" if validation_errors else (_worst(findings) if findings else "PASS")
     calculations = {
         "jurisdiction": str(jurisdiction).upper(),
         "items": len(items),
+        "validation_errors": validation_errors,
         "totals": totals,
         "duplicates": duplicates,
         "comparisons": comparisons,

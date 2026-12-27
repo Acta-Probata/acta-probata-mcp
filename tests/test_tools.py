@@ -340,3 +340,52 @@ def test_scope_undeclared_is_informational():
     del document["laboratory"]["matrix_method_in_scope"]
     result = verify_opencoa_document(document)
     assert any(finding["rule"] == "accreditation" and finding["status"] == "INFO" for finding in result["calculations"]["findings"])
+
+
+# ---------------------------------------------------------------------------
+# Input validation parity with the browser engines (v1.1.4 hardening)
+# ---------------------------------------------------------------------------
+
+
+def test_stack_missing_unit_is_rejected_not_read_as_mg():
+    result = audit_micronutrient_stack([{"name": "Vitamin D3", "dose": 1000}])
+    assert result["status"] == "INVALID"
+    codes = [error["code"] for error in result["calculations"]["validation_errors"]]
+    assert codes == ["MISSING_UNIT"]
+    assert result["calculations"]["totals"] == {}
+
+
+def test_stack_negative_dose_is_rejected():
+    result = audit_micronutrient_stack([{"name": "Zinc", "dose": -25, "unit": "mg"}])
+    assert result["status"] == "INVALID"
+    assert result["calculations"]["validation_errors"][0]["code"] == "NEGATIVE_DOSE"
+    assert "zinc" not in result["calculations"]["totals"]
+
+
+def test_stack_non_finite_dose_is_rejected():
+    result = audit_micronutrient_stack([{"name": "Zinc", "dose": float("nan"), "unit": "mg"}])
+    assert result["status"] == "INVALID"
+    assert result["calculations"]["validation_errors"][0]["code"] == "INVALID_DOSE"
+
+
+def test_stack_unknown_unit_is_rejected():
+    result = audit_micronutrient_stack([{"name": "Zinc", "dose": 10, "unit": "gummy"}])
+    assert result["status"] == "INVALID"
+    assert result["calculations"]["validation_errors"][0]["code"] == "UNKNOWN_UNIT"
+
+
+def test_stack_explicit_zero_dose_is_accepted():
+    result = audit_micronutrient_stack([{"name": "Vitamin C", "dose": 0, "unit": "mg"}])
+    assert result["status"] == "PASS"
+    assert result["calculations"]["totals"]["vitamin_c"] == 0.0
+    assert result["calculations"]["validation_errors"] == []
+
+
+def test_stoichiometry_negative_elemental_mass_is_invalid():
+    result = check_stoichiometry("magnesium bisglycinate", 100, -5)
+    assert result["status"] == "INVALID"
+
+
+def test_heavy_metals_negative_result_is_invalid():
+    result = check_heavy_metals_loq("lead", 2, 0.1, result_mg_kg=-1)
+    assert result["status"] == "INVALID"
