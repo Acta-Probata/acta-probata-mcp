@@ -186,6 +186,8 @@ EFSA_UL = {
     "iron": {"ul": 40.0, "unit": "mg", "label": "Iron"},
     "folate": {"ul": 1000.0, "unit": "ug", "label": "Folate (added folic acid)"},
     "magnesium": {"ul": 250.0, "unit": "mg", "label": "Magnesium (supplemental)"},
+    "vitamin_a": {"ul": 3000.0, "unit": "ug", "label": "Vitamin A (preformed retinol)"},
+    "beta_carotene": {"ul": None, "unit": "mg", "label": "Beta-carotene (provitamin A)"},
     "vitamin_c": {"ul": None, "unit": "mg", "label": "Vitamin C"},
     "vitamin_b12": {"ul": None, "unit": "ug", "label": "Vitamin B12"},
 }
@@ -217,23 +219,31 @@ NUTRIENT_ALIASES = {
     "ascorbic acid": "vitamin_c",
     "vitamin b12": "vitamin_b12",
     "methylcobalamin": "vitamin_b12",
+    "vitamin a": "vitamin_a",
+    "retinol": "vitamin_a",
+    "retinyl": "vitamin_a",
+    "retinyl palmitate": "vitamin_a",
+    "beta-carotene": "beta_carotene",
+    "beta carotene": "beta_carotene",
+    "betacarotene": "beta_carotene",
+    "provitamin a": "beta_carotene",
 }
 
 NATIONAL_LIMITS = {
     "lu": {
         "label": "Luxembourg binding statutory maximum (August 2026)",
         "binding": True,
-        "values": {"vitamin_b6": 4.2, "zinc": 15.0, "vitamin_d": 50.0, "selenium": 82.5, "iron": 28.0, "folate": 400.0, "magnesium": 562.5},
+        "values": {"vitamin_b6": 4.2, "zinc": 15.0, "vitamin_d": 50.0, "selenium": 82.5, "iron": 28.0, "folate": 400.0, "magnesium": 562.5, "vitamin_a": 1200.0},
     },
     "ch": {
         "label": "Switzerland binding statutory maximum (VNem RS 817.022.14)",
         "binding": True,
-        "values": {"vitamin_b6": 15.0, "zinc": 5.3, "vitamin_d": 70.0, "selenium": 165.0, "iron": 21.0, "folate": 750.0, "magnesium": 375.0},
+        "values": {"vitamin_b6": 15.0, "zinc": 5.3, "vitamin_d": 70.0, "selenium": 165.0, "iron": 21.0, "folate": 750.0, "magnesium": 375.0, "vitamin_a": 0.0, "beta_carotene": 8.16},
     },
     "de": {
         "label": "Germany BfR 006/2024 recommendation (non-binding)",
         "binding": False,
-        "values": {"vitamin_b6": 0.9, "zinc": 6.5, "vitamin_d": 20.0, "selenium": 40.0, "iron": 6.0, "folate": 200.0, "magnesium": 250.0},
+        "values": {"vitamin_b6": 0.9, "zinc": 6.5, "vitamin_d": 20.0, "selenium": 40.0, "iron": 6.0, "folate": 200.0, "magnesium": 250.0, "vitamin_a": 200.0},
     },
     "fr": {
         "label": (
@@ -241,12 +251,19 @@ NATIONAL_LIMITS = {
             "is partially annulled by Conseil d'État n° 295235 of 27 April 2011; ANSES saisine 2023-SA-0165 is consultative)"
         ),
         "binding": False,
-        "values": {"vitamin_b6": 12.5, "zinc": 15.0, "vitamin_d": 50.0, "selenium": 150.0, "iron": 14.0, "folate": 500.0, "magnesium": 360.0},
+        "values": {"vitamin_b6": 12.5, "zinc": 15.0, "vitamin_d": 50.0, "selenium": 150.0, "iron": 14.0, "folate": 500.0, "magnesium": 360.0, "vitamin_a": 1000.0, "beta_carotene": 7.0},
     },
 }
 
 IU_PER_UG_VITAMIN_D = 40.0
 UG_RE_PER_IU_RETINOL = 0.3
+
+# Vitamin A / provitamin A: beta-carotene is NOT preformed retinol. It is excluded from the EFSA retinol UL
+# and accepts only mass units (mg / µg), never IU (RE and RAE factors vary by matrix).
+GENERIC_VITAMIN_A_IU_NOTE = (
+    "Generic 'Vitamin A' in IU assumed as preformed retinol (1 IU = 0.3 µg RE). Provitamin A carotenoids (beta-carotene) "
+    "are excluded from the EFSA 3,000 µg RE retinol UL — enter beta-carotene separately in mg or µg."
+)
 
 # ---------------------------------------------------------------------------
 # Novel foods (Union list) and Annex III

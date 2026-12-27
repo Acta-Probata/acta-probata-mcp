@@ -41,6 +41,7 @@ from .constants import (
     SPEC_URL,
     US_NAM_UL,
     UG_RE_PER_IU_RETINOL,
+    GENERIC_VITAMIN_A_IU_NOTE,
 )
 
 STATUS_ORDER = {"PASS": 0, "INFO": 1, "WARN": 2, "CRITICAL": 3, "INVALID": 4}
@@ -629,6 +630,7 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
     sources: dict[str, list] = {}
     notes: list[str] = []
     unconverted: list[str] = []
+    assumptions: list[str] = []
     validation_errors: list[dict] = []
     known_units = set(MASS_TO_MG) | set(MASS_TO_UG) | {"iu"}
     for item in items:
@@ -659,8 +661,18 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
         nutrient = _nutrient_of(name or "")
         if not nutrient:
             continue
+        if nutrient == "vitamin_a" and unit_text == "iu" and not re.search(r"retinol|retinyl", str(name or "").lower()):
+            assumptions.append(GENERIC_VITAMIN_A_IU_NOTE)
         amount, unit = _to_canonical(dose * servings, unit_text, nutrient)
         if amount is None:
+            if nutrient == "beta_carotene" and unit_text == "iu":
+                validation_errors.append(
+                    {
+                        "code": "UNCONVERTIBLE_UNIT",
+                        "item": str(name),
+                        "message": "Beta-carotene in IU is ambiguous: the RE and RAE conversion factors vary by matrix (oil versus food). Enter beta-carotene in mg or µg.",
+                    }
+                )
             unconverted.append(str(name))
             continue
         totals[nutrient] = round(totals.get(nutrient, 0.0) + amount, 3)
@@ -706,6 +718,11 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
         interactions.append("Iron and calcium in the same stack: mutual inhibition of absorption when taken together.")
     if any("vitamin k" in str(item.get("name", "")).lower() for item in items if isinstance(item, dict)):
         interactions.append("Vitamin K with a vitamin K antagonist: a clinician should be consulted; the interaction is not a dosage question.")
+    if totals.get("beta_carotene", 0.0) >= 7.0:
+        interactions.append(
+            "Beta-carotene at or above 7 mg per day: France DGCCRF reference with the smokers advisory; EFSA (2012) and ANSES advise "
+            "against high-dose beta-carotene supplements in smokers and former smokers. Provitamin A is excluded from the EFSA retinol UL."
+        )
     for marker in ("piperine", "berberine", "st. john", "saint john"):
         if marker in str([item.get("name") for item in items if isinstance(item, dict)]).lower():
             interactions.append(f"{marker} in the stack: enzyme and transporter interaction risk; national vigilance notice where applicable.")
@@ -714,6 +731,7 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
         "jurisdiction": str(jurisdiction).upper(),
         "items": len(items),
         "validation_errors": validation_errors,
+        "assumptions": assumptions,
         "totals": totals,
         "duplicates": duplicates,
         "comparisons": comparisons,

@@ -1,6 +1,7 @@
 
 import pytest
 
+from acta_probata_mcp.constants import GENERIC_VITAMIN_A_IU_NOTE
 from acta_probata_mcp.tools import (
     TOOLS,
     audit_micronutrient_stack,
@@ -464,3 +465,65 @@ def test_label_parser_handles_a_powder_serving_without_capsule_window():
     assert powder["calculations"]["counted_powder_mg"] == 3500.0
     capsule = powder["calculations"].get("capsule") or {}
     assert capsule.get("dosage_form") == "powder"
+
+
+# ---------------------------------------------------------------------------
+# Vitamin A (preformed retinol) versus beta-carotene (provitamin A)
+# ---------------------------------------------------------------------------
+
+
+def test_vitamin_a_retinol_keeps_its_iu_factor_and_retinol_ul():
+    result = audit_micronutrient_stack([{"name": "Retinyl palmitate", "dose": 11000, "unit": "IU"}])
+    calc = result["calculations"]
+    assert calc["totals"]["vitamin_a"] == pytest.approx(3300.0)
+    assert calc["comparisons"]["vitamin_a"]["verdict"] == "EXCEEDS_EFSA_TOXICOLOGICAL_UL"
+    assert calc["assumptions"] == []
+
+
+def test_generic_vitamin_a_in_iu_is_read_as_retinol_with_an_explicit_assumption():
+    result = audit_micronutrient_stack([{"name": "Vitamin A", "dose": 11000, "unit": "IU"}])
+    calc = result["calculations"]
+    assert calc["totals"]["vitamin_a"] == pytest.approx(3300.0)
+    assert calc["assumptions"] == [GENERIC_VITAMIN_A_IU_NOTE]
+    assert "0.3 µg RE" in calc["assumptions"][0]
+    assert "3,000 µg RE" in calc["assumptions"][0]
+
+
+def test_beta_carotene_never_enters_the_retinol_ul_nor_the_swiss_retinol_bar():
+    stack = [{"name": "Beta-carotene", "dose": 10, "unit": "mg"}]
+    efsa = audit_micronutrient_stack(stack)["calculations"]
+    assert "vitamin_a" not in efsa["totals"]
+    assert efsa["totals"]["beta_carotene"] == pytest.approx(10.0)
+    assert efsa["comparisons"]["beta_carotene"]["verdict"] == "NO_EFSA_UL"
+
+    swiss = audit_micronutrient_stack(stack, jurisdiction="CH")["calculations"]
+    assert "vitamin_a" not in swiss["totals"]
+    assert swiss["comparisons"]["beta_carotene"]["national_verdict"] == "EXCEEDS_BINDING_STATUTORY_CAP"
+
+    retinol = audit_micronutrient_stack([{"name": "Retinol", "dose": 0.5, "unit": "mg"}], jurisdiction="CH")["calculations"]
+    assert retinol["comparisons"]["vitamin_a"]["national_verdict"] == "EXCEEDS_BINDING_STATUTORY_CAP"
+
+
+def test_beta_carotene_france_7_mg_is_a_non_binding_advisory_with_the_smokers_note():
+    calc = audit_micronutrient_stack([{"name": "Beta-carotene", "dose": 9, "unit": "mg"}], jurisdiction="FR")["calculations"]
+    assert calc["comparisons"]["beta_carotene"]["national_reference"] == 7.0
+    assert calc["comparisons"]["beta_carotene"]["national_binding"] is False
+    assert calc["comparisons"]["beta_carotene"]["national_verdict"] == "EXCEEDS_NON_BINDING_ADVISORY"
+    assert any("smokers" in text for text in calc["interactions"])
+
+
+def test_beta_carotene_in_iu_is_refused_with_unconvertible_unit_and_not_totalled():
+    result = audit_micronutrient_stack([{"name": "Beta-carotene", "dose": 10000, "unit": "IU"}])
+    calc = result["calculations"]
+    codes = [error["code"] for error in calc["validation_errors"]]
+    assert codes == ["UNCONVERTIBLE_UNIT"]
+    assert "RE and RAE" in calc["validation_errors"][0]["message"]
+    assert "beta_carotene" not in calc["totals"]
+    assert calc["unconverted"] == ["Beta-carotene"]
+    assert result["status"] == "INVALID"
+
+
+def test_beta_carotene_accepts_mg_and_micrograms():
+    calc = audit_micronutrient_stack([{"name": "Beta-carotene", "dose": 500, "unit": "ug"}])["calculations"]
+    assert calc["totals"]["beta_carotene"] == pytest.approx(0.5)
+    assert calc["validation_errors"] == []
