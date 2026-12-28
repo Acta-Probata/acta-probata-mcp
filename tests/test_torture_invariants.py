@@ -175,16 +175,20 @@ def _run(vector: dict, **overrides) -> dict:
     return T.evaluate_evidence_readiness(**args)
 
 
-def test_metamorphic_hard_anomaly_injection_forces_e0():
+def test_metamorphic_hard_anomaly_injection_forces_e0_prefix_and_suffix():
+    """Worst-case-wins: a hard anomaly forces E0 whether it is prepended or suffixed on all 52 vectors."""
     failures = []
-    for vector in E3_E2_E1:
+    for vector in VECTORS:
         base_coa = vector.get("coa_text")
-        # the audit reads the first result line per metal, so the hard anomaly is prepended
-        injected = ("Mercury (Hg) 0.50 mg/kg\n" + base_coa) if base_coa else (
-            "Certificate of analysis — finished product, lot FIN-9, tested 2026-12-01, ISO/IEC 17025\nMercury (Hg) 0.50 mg/kg\n")
-        result = _run(vector, coa_text=injected)
-        if result["evidence_level"] != "E0_ANOMALY_FLAGGED":
-            failures.append(vector["id"])
+        for position in ("prefix", "suffix"):
+            line = "Mercury (Hg) 0.50 mg/kg\n"
+            if base_coa:
+                injected = (line + base_coa) if position == "prefix" else (base_coa + "\n" + line)
+            else:
+                injected = "Certificate of analysis — finished product, lot FIN-9, tested 2026-12-01, ISO/IEC 17025\n" + line
+            result = _run(vector, coa_text=injected)
+            if result["evidence_level"] != "E0_ANOMALY_FLAGGED":
+                failures.append((vector["id"], position))
     assert failures == []
 
 

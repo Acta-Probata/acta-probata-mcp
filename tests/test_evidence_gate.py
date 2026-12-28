@@ -46,9 +46,9 @@ def expected_guidance(vector, level, result=None):
     return base
 
 
-def test_the_fixture_holds_fifty_vectors_with_balanced_classes():
-    assert len(VECTORS) == 50
-    expected = {"E0_ANOMALY_FLAGGED": 14, "E1_INSUFFICIENT_EVIDENCE": 9, "E2_PARTIALLY_DOCUMENTED": 9, "E3_DOCUMENTARY_VERIFIED": 18}
+def test_the_fixture_holds_fifty_two_vectors_with_balanced_classes():
+    assert len(VECTORS) == 52
+    expected = {"E0_ANOMALY_FLAGGED": 15, "E1_INSUFFICIENT_EVIDENCE": 9, "E2_PARTIALLY_DOCUMENTED": 10, "E3_DOCUMENTARY_VERIFIED": 18}
     for level in LEVELS:
         assert sum(1 for vector in VECTORS if vector["expected"] == level) == expected[level], level
 
@@ -119,6 +119,13 @@ def test_cross_check_and_french_wording_vectors():
     assert "efsa_ul_exceedance_advisory" in selenium["advisory_notes"]
     assert selenium["summary"]["authority_tiers_triggered"] == ["scientific_efsa_ul"]
     assert "Single-product assessment for a healthy adult only" in selenium["epistemic_limits"]
+    salt_pair = run(by_id["E2-10"])
+    assert salt_pair["evidence_level"] == "E2_PARTIALLY_DOCUMENTED"
+    assert salt_pair["summary"]["label_status"] != "PROVEN_ARITHMETIC_ANOMALY"
+    suffix_lead = run(by_id["E0-15"])
+    assert suffix_lead["evidence_level"] == "E0_ANOMALY_FLAGGED"
+    assert suffix_lead["triggered_specs"] == ["AP-M05"]
+    assert "binding_eu_law" in suffix_lead["summary"]["authority_tiers_triggered"]
 
 
 def test_mcp_tool_order_and_primitive_schema():

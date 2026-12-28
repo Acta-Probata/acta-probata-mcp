@@ -1438,6 +1438,48 @@ def _eu_regulatory_screen(rows: list[dict], capsules, reference_date: str | None
     return flags
 
 
+_DEDUP_SALT_MARKERS = (
+    "aspartate", "bisglycinate", "glycinate", "citrate", "oxide", "carbonate", "gluconate", "malate", "taurate",
+    "threonate", "lactate", "sulfate", "sulphate", "phosphate", "chloride", "fumarate", "succinate", "picolinate",
+    "orotate", "acetate", "chelate", "hydroxide", "ascorbate", "pantothenate",
+)
+_DEDUP_MINERAL_WORDS = {
+    "magnesium": ("magnesium", "magn\u00e9sium"), "calcium": ("calcium",), "zinc": ("zinc", "zink"),
+    "iron": ("iron", "fer", "eisen"), "potassium": ("potassium", "kalium"), "selenium": ("selenium", "s\u00e9l\u00e9nium", "selen"),
+    "copper": ("copper", "cuivre", "kupfer"), "manganese": ("manganese", "mangan"),
+}
+
+
+def _dedup_elemental_salt(counted_lines: list, excluded_lines: list, counted_mg: float) -> tuple:
+    """AP-M02: an elemental mineral line is physically inside the salt line of the same mineral (drop it)."""
+    groups: dict = {}
+    for index, entry in enumerate(counted_lines):
+        low = str(entry.get("line") or "").lower()
+        mineral = next((name for name, words in _DEDUP_MINERAL_WORDS.items() if any(w in low for w in words)), None)
+        if mineral is None:
+            continue
+        is_salt = any(marker in low for marker in _DEDUP_SALT_MARKERS)
+        bucket = groups.setdefault(mineral, {"elemental": [], "salt": []})
+        bucket["salt" if is_salt else "elemental"].append(index)
+    dropped = 0
+    for bucket in groups.values():
+        if not bucket["elemental"] or not bucket["salt"]:
+            continue
+        salt_sum = sum(float(counted_lines[i].get("retained_mg") or 0) for i in bucket["salt"])
+        for index in bucket["elemental"]:
+            mg = float(counted_lines[index].get("retained_mg") or 0)
+            if 0 < mg < salt_sum:
+                counted_mg -= mg
+                dropped += 1
+                counted_lines[index]["dropped"] = True
+                excluded_lines.append(
+                    {"line": counted_lines[index].get("line"), "reason": "elemental_included_in_salt", "excluded_mg": round(mg, 3)}
+                )
+    if dropped:
+        counted_lines[:] = [entry for entry in counted_lines if not entry.get("dropped")]
+    return round(counted_mg, 3), dropped
+
+
 def parse_and_audit_label_text(
     label_text: str,
     capsule_size: str = "00",
@@ -1674,6 +1716,8 @@ def parse_and_audit_label_text(
     insufficient = truncated or no_usable_line or ocr_corrupted or serving_range
     eu_flags = _eu_regulatory_screen(rows, capsules, reference_date)
 
+    counted_mg, _dedup_dropped = _dedup_elemental_salt(counted_lines, excluded_lines, counted_mg)
+    counted_line_count -= _dedup_dropped
     capsule = None
     authoritative_total = round(counted_mg / capsules, 3) if (capsules and not insufficient) else None
     if insufficient:
@@ -2096,6 +2140,18 @@ def parse_and_audit_coa_text(
         checks.append({"rule": "raw_material_not_finished_product", "status": "INSUFFICIENT_DATA"})
         checks.append({"rule": "RAW_MATERIAL_ONLY", "status": "INSUFFICIENT_DATA"})
 
+    _VERDICT_RANK = {"COMPLIANCE_VERIFIABLE": 1, "UNVERIFIABLE_LOQ_TOO_HIGH": 2, "EXCEEDS_THRESHOLD": 3}
+    _metal_best: dict = {}
+
+    def _record_metal(metal: str, verdict: str, concentration) -> None:
+        """Worst-case-wins per metal: severity first, then the highest numeric concentration."""
+        previous = _metal_best.get(metal)
+        rank = _VERDICT_RANK.get(verdict, 0)
+        value = float(concentration) if isinstance(concentration, (int, float)) else 0.0
+        if previous is None or rank > previous[0] or (rank == previous[0] and value > previous[1]):
+            _metal_best[metal] = (rank, value)
+            heavy_metal_verdicts[metal] = verdict
+
     for line in lines:
         low = line.lower()
         if ("input" in low or "intrant" in low or "formulated" in low or "theoretical" in low) and _COA_BY_INPUT.search(low):
@@ -2161,13 +2217,15 @@ def parse_and_audit_coa_text(
             else:
                 checks.append({"rule": "moah_within_maximum_level", "status": "PASS"})
         for metal, pattern in metal_patterns:
-            if metal in heavy_metal_verdicts:
-                continue
             if not any(key in low for key in _METAL_KEYWORDS.get(metal, (metal,))):
                 continue
             if not pattern.search(low):
                 continue
             if "prop 65" in low or "madl" in low:
+                continue
+            _spec = re.search(r"spec(?:ification)?\b[^<\n]{0,24}<\s*[0-9]", low)
+            if _spec and not _COA_CENSORED.search(low[:_spec.start()]) and not _COA_VALUE.search(low[:_spec.start()]):
+                # a pure specification threshold ('Spec: < 3.0 mg/kg') is not a measured result
                 continue
             value_match = _COA_VALUE.search(line) if ("mg" in low or "ppm" in low or "ppb" in low or "g/" in low or "\u00b5g" in low or "\u03bcg" in low) else None if ("mg" in low or "ppm" in low or "ppb" in low or "g/" in low or "\u00b5g" in low or "\u03bcg" in low) else None
             loq_match = _COA_LOQ.search(line) if ("loq" in low or "lod" in low or "rl" in low or "limit" in low or "quantif" in low) else None
@@ -2179,20 +2237,20 @@ def parse_and_audit_coa_text(
                 if loq is None and concentration is not None:
                     loq = concentration
                 if loq is None or loq > loq_room:
-                    heavy_metal_verdicts[metal] = "UNVERIFIABLE_LOQ_TOO_HIGH"
+                    _record_metal(metal, "UNVERIFIABLE_LOQ_TOO_HIGH", concentration)
                     loq_verifiable = False
                     loq_unverifiable.append(metal)
                     insufficient = True
                 else:
-                    heavy_metal_verdicts[metal] = "COMPLIANCE_VERIFIABLE"
+                    _record_metal(metal, "COMPLIANCE_VERIFIABLE", concentration)
             elif concentration is not None:
                 limit = eu_caps.get(metal) if metal in eu_caps else EU_CONCENTRATION_CAPS_MG_KG.get(metal)
                 if limit is not None and concentration > limit:
-                    heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
+                    _record_metal(metal, "EXCEEDS_THRESHOLD", concentration)
                     proven = True
                     checks.append({"rule": "eu_2023_915_metal_ml_exceeded", "status": "CRITICAL"})
                 else:
-                    heavy_metal_verdicts[metal] = "COMPLIANCE_VERIFIABLE"
+                    _record_metal(metal, "COMPLIANCE_VERIFIABLE", concentration)
                     if metal == "cadmium" and seaweed_context and concentration > 1.0:
                         checks.append({"rule": "eu_2023_915_seaweed_cadmium_3mg_kg_applied", "status": "INFO"})
                 if metal == "arsenic" and not arsenic_speciated:
@@ -2217,7 +2275,7 @@ def parse_and_audit_coa_text(
                     usp_hit = usp is not None and exposure > usp
                     if usp_hit:
                         # a USP <2232> PDE exceedance is a pharmacopoeial threshold, never an EU maximum level
-                        heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
+                        _record_metal(metal, "EXCEEDS_THRESHOLD", exposure)
                         proven = True
                         checks.append({"rule": "usp_2232_exceeded", "status": "CRITICAL"})
                     if prop65_hit and not usp_hit:
