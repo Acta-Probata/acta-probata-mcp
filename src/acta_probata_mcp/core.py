@@ -130,6 +130,23 @@ def novel_food_status(entry_id: str) -> dict | None:
     return None
 
 
+def novel_food_unlisted() -> dict:
+    """Molecules absent from the Union list: {normalised label or id: entry id}."""
+    out = {}
+    for entry in _read("eu_annex_iii_and_novel_food_v2.json").get("novel_food_entries_v2", []):
+        if entry["status"] == "not_on_union_list_check_catalogue":
+            out[entry["id"].replace("_", " ")] = entry["id"]
+            out[entry["id"]] = entry["id"]
+            if entry.get("label"):
+                out.setdefault(normalise(entry["label"]), entry["id"])
+    return out
+
+
+def novel_food_unauthorised() -> list:
+    return [entry["id"] for entry in _read("eu_annex_iii_and_novel_food_v2.json").get("novel_food_entries_v2", [])
+            if entry["status"] == "unauthorized_novel_food"]
+
+
 def annex_iii() -> dict:
     annex = _read("eu_annex_iii_and_novel_food_v2.json").get("annex_iii_consolidated", {})
     return {

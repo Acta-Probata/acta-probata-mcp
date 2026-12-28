@@ -12,6 +12,7 @@ import math
 import re
 from typing import Any, Iterable, Mapping
 
+from . import core as _core
 from .constants import (
     AMBIGUOUS_SALT_ALIASES,
     BENCHMARK_BY_METAL,
@@ -579,9 +580,12 @@ def check_eu_regulatory_status(
                 "prohibition_date": MONACOLIN_PROHIBITION_DATE,
                 "prior_cap_mg_per_day": MONACOLIN_PRIOR_CAP_MG,
                 "reading": (
-                    "Commission Regulation (EU) 2026/2677 applies from 29 December 2026: monacolins from red yeast rice "
-                    "are prohibited. Before that date the restriction capped monacolin K at 3 mg per day."
+                    "Commission Regulation (EU) 2026/2677 moves monacolins from red yeast rice to Annex III Part A "
+                    "(prohibited) from 29 December 2026. Before that date the restriction capped monacolin K at 3 mg "
+                    "per day; foodstuffs lawfully placed on the market before entry into force may remain on the "
+                    "market until 29 December 2027."
                 ),
+                "transitional_stock_until": "2027-12-29",
             }
         )
         return _result(
@@ -672,6 +676,30 @@ def check_eu_regulatory_status(
                 calculations,
                 ["National competent authority notices; a Union prohibition would appear in Annex III."],
                 limitations,
+            )
+    # Molecules absent from the Union list: absence is not a prohibition and never raises WARN or CRITICAL
+    for unlisted in _core.novel_food_unlisted():
+        if unlisted and unlisted in name:
+            entry_id = _core.novel_food_unlisted()[unlisted]
+            calculations.update(
+                {
+                    "union_status": "not on the Union list of Regulation (EU) 2017/2470",
+                    "novel_food_entry": entry_id,
+                    "reading": (
+                        "Absent from the EU 2017/2470 Union List; absence does not imply prohibition (may be non-novel "
+                        "pre-1997 or subject to Member State national rules — verify EU Novel Food Status Catalogue and "
+                        "national lists)."
+                    ),
+                }
+            )
+            return _result(
+                "INFO",
+                ["AP-M33"],
+                calculations,
+                ["Regulation (EU) 2015/2283 and the EU Novel Food Status Catalogue."],
+                limitations,
+                verdict_class=None,
+                reason="NOT_ON_UNION_LIST_CHECK_CATALOGUE",
             )
     nutrient = NUTRIENT_ALIASES.get(name)
     if nutrient and daily_dose_mg is not None:
