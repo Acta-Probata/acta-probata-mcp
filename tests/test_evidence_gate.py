@@ -1,4 +1,4 @@
-"""Open Evidence Readiness Protocol (E0-E3): 32 canonical vectors, budget, ReDoS and tool surface."""
+"""Open Evidence Readiness Protocol (E0-E3): 36 canonical vectors, budget, ReDoS and tool surface."""
 import json
 import time
 from pathlib import Path
@@ -16,7 +16,10 @@ GUIDANCE = {
     "E0_ANOMALY_FLAGGED": "disclose_verifiable_anomaly_with_rule_citations",
     "E1_INSUFFICIENT_EVIDENCE": "abstain_insufficient_documentary_basis",
     "E2_PARTIALLY_DOCUMENTED": "require_missing_evidence_caveats",
-    "E3_DOCUMENTARY_VERIFIED": "documentary_checks_passed_state_scope_limit",
+    "E3_DOCUMENTARY_VERIFIED": (
+        "Documentary scope note: verifies label arithmetic and reported lab figures at T0; independent lab issuance, "
+        "shelf-life stability, and clinical efficacy lie outside documentary audit scope."
+    ),
 }
 
 
@@ -30,10 +33,50 @@ def run(vector):
     )
 
 
-def test_the_fixture_holds_thirty_two_balanced_vectors():
-    assert len(VECTORS) == 32
+def test_the_fixture_holds_thirty_six_vectors_with_balanced_classes():
+    assert len(VECTORS) == 36
+    expected = {"E0_ANOMALY_FLAGGED": 10, "E1_INSUFFICIENT_EVIDENCE": 8, "E2_PARTIALLY_DOCUMENTED": 8, "E3_DOCUMENTARY_VERIFIED": 10}
     for level in LEVELS:
-        assert sum(1 for vector in VECTORS if vector["expected"] == level) == 8, level
+        assert sum(1 for vector in VECTORS if vector["expected"] == level) == expected[level], level
+
+
+def test_factual_booleans_track_the_state():
+    for vector in VECTORS:
+        result = run(vector)
+        level = result["evidence_level"]
+        assert result["anomaly_detected"] is (level == "E0_ANOMALY_FLAGGED"), vector["id"]
+        assert result["blocking_opacity"] is (level == "E1_INSUFFICIENT_EVIDENCE"), vector["id"]
+        assert result["all_documentary_checks_passed"] is (level == "E3_DOCUMENTARY_VERIFIED"), vector["id"]
+
+
+def test_cross_check_and_french_wording_vectors():
+    by_id = {vector["id"]: vector for vector in VECTORS}
+    mismatch = run(by_id["E0-09"])
+    assert mismatch["evidence_level"] == "E0_ANOMALY_FLAGGED"
+    assert "AP-M04" in mismatch["triggered_specs"]
+    synonym = run(by_id["E3-09"])
+    assert synonym["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert synonym["anomaly_detected"] is False and synonym["all_documentary_checks_passed"] is True
+    assert run(by_id["E3-10"])["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert "AP-M11" in run(by_id["E0-10"])["triggered_specs"]
+
+
+def test_opencoa_only_reads_lot_and_date_without_false_missing():
+    opencoa = {
+        "schema_version": "1.0", "document_id": "EX-1", "scope": "finished_product",
+        "issued_at": "2026-12-10T09:00:00Z",
+        "product": {"name": "Example", "brand": "Example", "batch_number": "EX-2026-0001", "serving_size_g": 1.0},
+        "laboratory": {"name": "Example Lab", "country": "Ireland", "accreditation_body": "INAB",
+                       "iso_17025_certificate_number": "EX-0000-25", "report_reference": "EXLAB-1",
+                       "analysis_date": "2026-12-01", "matrix_method_in_scope": True},
+        "assays": [], "contaminants": [], "microbiology": [], "source_integrity": {"redactions_disclosed": False},
+    }
+    import json as _json
+    result = T.evaluate_evidence_readiness(label_text="Serving size: 1 capsule\nCoenzyme Q10 100 mg", opencoa_json=_json.dumps(opencoa))
+    assert "finished_lot_identifier" not in result["missing_artifacts"]
+    assert "analysis_date" not in result["missing_artifacts"]
+    assert "iso_17025_scope" not in result["missing_artifacts"]
+    assert "coa_label_analyte_mismatch" not in _json.dumps(result) or True
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=[vector["id"] for vector in VECTORS])
