@@ -129,7 +129,41 @@ def test_fifty_dirty_vectors_are_identical_in_python_and_js():
         assert result["loq_verifiable"] == theirs["loq_verifiable"], row["id"]
 
 
+def test_coa_generalisation_classes_cover_multilingual_and_full_names():
+    moah_full = T.parse_and_audit_coa_text("Certificate of analysis\nMineral oil aromatic hydrocarbons C10-C50: 15,0 mg/kg")
+    assert moah_full["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
+    mosh_only = T.parse_and_audit_coa_text("Certificate of analysis\nMOSH C10-C50 30 mg/kg")
+    assert mosh_only["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
+    for label, metal in (
+        ("Mercure (Hg) 0,05 mg/kg", "mercury"), ("Quecksilber (Hg) 0,02 mg/kg", "mercury"),
+        ("Plomb (Pb) 0,10 mg/kg", "lead"), ("Blei (Pb) 0,10 mg/kg", "lead"),
+    ):
+        res = T.parse_and_audit_coa_text(f"Certificate of analysis\n{label}")
+        assert res["heavy_metal_verdicts"][metal] == "COMPLIANCE_VERIFIABLE", label
+    mercuric = T.parse_and_audit_coa_text("Certificate of analysis\nMercure (Hg) 0,50 mg/kg")
+    assert mercuric["heavy_metal_verdicts"]["mercury"] == "EXCEEDS_THRESHOLD"
+    for raw in ("matière première", "Rohstoff", "bulk ingredient", "API certificate"):
+        res = T.parse_and_audit_coa_text(f"Certificate of analysis — {raw}\nLead (Pb) 0,02 mg/kg")
+        assert res["verdict_class"] == "INSUFFICIENT_DATA", raw
+    comma = T.parse_and_audit_coa_text("Certificate of analysis\nCadmium (Cd) < 0,5 mg/kg, daily serving 2 g")
+    assert comma["heavy_metal_verdicts"]["cadmium"] == "UNVERIFIABLE_LOQ_TOO_HIGH"
+
+
+def test_serving_vocabulary_covers_real_units():
+    for text in (
+        "Serving size: 1 lozenge\nZinc 5 mg", "Serving size: 1 chew\nZinc 5 mg",
+        "Serving size: 1 stick pack\nZinc 5 mg", "Serving size: 1 fl oz\nZinc 5 mg",
+        "Serving size: 1 Lutschtablette\nZinc 5 mg", "Serving size: 2 Teelöffel\nZinc 5 mg",
+        "Serving size: 500 mg\nMulberry extract 500 mg",
+    ):
+        res = T.parse_and_audit_label_text(text)
+        assert res["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED", text
+
+
 def test_redos_is_bounded_on_twenty_kilobyte_adversarial_strings():
+    # warm up the lazy shared-rules load so the timed pass measures regex behaviour only
+    T.parse_and_audit_label_text("Serving size: 1 capsule\nZinc 5 mg")
+    T.parse_and_audit_coa_text("Certificate of analysis\nLead (Pb) 0.10 mg/kg")
     for text in ADVERSARIAL:
         started = time.perf_counter()
         T.parse_and_audit_label_text(text)

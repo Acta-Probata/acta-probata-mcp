@@ -204,6 +204,8 @@ def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float)
 
     # Generic salt name that can denote several commercial forms. When the ratio exceeds the resolved
     # form but stays compatible with another form of the same family, the document is ambiguous.
+    policy = _core.parser_rules().get("ambiguous_alias_policy") or {}
+    malate_ceiling = float(policy.get("malate_ceiling_percent", DIMAGNESIUM_MALATE_CEILING))
     if ambiguous_forms and observed > percent:
         family_max = max(
             DIMAGNESIUM_MALATE_CEILING if form == "magnesium_dimagnesium_malate" else MINERAL_SALTS[form]["percent"]
@@ -255,7 +257,7 @@ def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float)
         status = "PASS"
         note = "Observed share is at or below the theoretical ceiling of the named salt."
     elif "malate" in key:
-        if observed <= DIMAGNESIUM_MALATE_CEILING:
+        if observed <= malate_ceiling:
             status = "PASS"
             note = (
                 "Observed share is within the di-magnesium malate accepted grade ceiling "
@@ -1075,16 +1077,51 @@ def _guess_dosage_form(text: str, form: str) -> str:
     return "unknown"
 
 
+_SERVING_RE_CACHE: dict | None = None
+_EXTRA_SERVING_FORMS = (
+    "capsules?", "softgels?", "tablets?", "caplets?", "gumm(?:yies|ies|y)", "scoops?", "grams?", "veg(?:gie)?\\s*caps?",
+    "vcaps?", "g[ée]lules?", "kapseln?", "tabletten?", "weichkapseln?", "fruchtgummis?", "gommes?", "comprim[ée]s?",
+    "millilit(?:er|re)s?", "tablespoons?", "teaspoons?", "drops?", "droppers?", "pipettes?", "tea\\s*bags?",
+)
+
+
+def _serving_patterns() -> dict:
+    """Serving vocabulary and mass-unit servings, read once from the shared parser_rules_v2.json."""
+    global _SERVING_RE_CACHE
+    if _SERVING_RE_CACHE is None:
+        block = (_core.parser_rules().get("serving") or {})
+        rules_forms = [re.escape(str(form).strip().lower()) for form in (block.get("forms") or []) if str(form).strip()]
+        alternation = "|".join(sorted(set(rules_forms) | set(_EXTRA_SERVING_FORMS), key=len, reverse=True))
+        mass = "|".join(re.escape(str(unit)) for unit in (block.get("mass_units") or ["mg", "g", "grams", "gram"]))
+        _SERVING_RE_CACHE = {
+            "mass": re.compile(
+                r"(?:serving\s*size|portion\s*journali[eè]re|verzehrempfehlung)\s*:?\s*\d{1,5}(?:[.,]\d{1,3})?\s*(?P<form>"
+                + mass + r")(?!\w)",
+                re.IGNORECASE,
+            ),
+            "generic": re.compile(r"\b(?P<count>1|2|3|4)\s*(?P<form>" + alternation + r")\b", re.IGNORECASE),
+        }
+    return _SERVING_RE_CACHE
+
+
 def _find_serving(text: str):
     match = _LABEL_SERVING.search(text)
     if match:
         return int(match.group("count")), _canon_form(match.group("form"))
+    patterns = _serving_patterns()
+    match = patterns["mass"].search(text)
+    if match:
+        # a serving printed as a mass (Serving Size: 500 mg) is one serving of powder, never 500 units
+        return 1, "scoop"
     for pattern in _SERVING_ALT:
         match = pattern.search(text)
         if match:
             groups = match.groupdict()
             count = int(groups.get("count") or 1)
             return count, _canon_form(groups.get("form") or "capsule")
+    match = patterns["generic"].search(text)
+    if match:
+        return int(match.group("count")), _canon_form(match.group("form") or "capsule")
     return None, ""
 _EQUIVALENCE = re.compile(r"equiv(?:alent)?\.?\s*(?:to)?|\bdont\b|\bdavon\b|of\s+which|\u00e9quivalent|entspricht", re.IGNORECASE)
 _ELEMENTAL_CUE = re.compile(r"providing|elemental|yielding|from\s+which|dont|davon|of\s+which|\u00e9l\u00e9mentaire|elementares", re.IGNORECASE)
@@ -1169,7 +1206,7 @@ def _label_rows(label_text: str, serving_units=None) -> list[dict]:
     rows: list[dict] = []
     columns = None
     cleaned = [
-        re.sub(r"(?<![A-Za-z\d])(\d{1,3})[ \u00a0](\d{3})(?!\d)", r"\1\2", raw).strip()
+        re.sub(r"(?<![A-Za-z\d\-])(\d{1,3})[ \u00a0](\d{3})(?!\d)", r"\1\2", raw).strip()
         for raw in str(label_text or "").splitlines()
     ]
     lines: list[str] = []
@@ -1842,7 +1879,7 @@ _COA_LOQ = re.compile(
     r"(?P<value>\d{1,7}(?:[.,]\d{1,6})?)\s*(?P<unit>mg\s*/\s*kg|ppm|µg\s*/\s*g|μg\s*/\s*g|ug\s*/\s*g)",
     re.IGNORECASE,
 )
-_COA_CENSORED = re.compile(r"(?<![0-9])<\s*\d|\bND\b|\bBRL\b|<\s*RL\b|<\s*LOQ\b|not detected|below reporting limit|below the reporting limit", re.IGNORECASE)
+_COA_CENSORED = re.compile(r"(?<![0-9])<\s*\d|\bND\b|\bBRL\b|<\s*RL\b|<\s*LOQ\b|<\s*DL\b|not detected|below reporting limit|below the reporting limit", re.IGNORECASE)
 _COA_METALS = (
     ("lead", re.compile(r"\b(?:lead|pb)\b", re.IGNORECASE)),
     ("cadmium", re.compile(r"\b(?:cadmium|cd)\b", re.IGNORECASE)),
@@ -1899,7 +1936,23 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
             verdict_class="INSUFFICIENT_DATA",
         )
     markers = _core.parser_rules().get("coa_markers") or {}
-    _ = markers  # markers are the shared vocabulary; the regexes below implement them
+    metal_aliases = markers.get("metals") or {}
+    metal_patterns = [
+        (metal, re.compile(r"\b(?:" + "|".join(re.escape(str(alias)) for alias in aliases) + r")\b", re.IGNORECASE))
+        for metal, aliases in metal_aliases.items()
+    ] or list(_COA_METALS)
+    moah_re = re.compile("|".join(re.escape(str(label)) for label in (markers.get("moah_labels") or ["moah"])), re.IGNORECASE)
+    raw_re = re.compile("|".join(re.escape(str(label)) for label in (markers.get("raw_material_labels") or ["raw material"])), re.IGNORECASE)
+    speciation_absent_re = re.compile(
+        "|".join(re.escape(str(label)) for label in (markers.get("speciation_absent") or ["not speciated"])), re.IGNORECASE
+    )
+    prop65_defaults = markers.get("prop65_madl_ug_per_day") or {"lead": 0.5, "cadmium": 4.1, "arsenic": 10.0, "mercury": 0.3}
+    usp_defaults = markers.get("usp_2232_pde_ug_per_day") or {"lead": 5.0, "cadmium": 5.0, "arsenic": 15.0, "mercury": 15.0}
+    eu_caps = markers.get("eu_2023_915_mg_per_kg") or {"lead": 3.0, "cadmium": 1.0, "mercury": 0.1}
+    moah_caps = markers.get("moah_max_mg_per_kg") or {"2027-01-01": 10.0, "2030-01-01": 5.0}
+    ph_eur = markers.get("ph_eur_5_1_4_cfu_per_g") or {"total_aerobic": 10000, "yeast_mould": 100}
+    loq_room = float(markers.get("loq_verifiable_mg_per_kg", 0.10))
+    blend_pct_min = int(markers.get("by_input_blend_min_percentages", 2))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     low_text = text.lower()
     checks: list[dict] = []
@@ -1921,10 +1974,12 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
         metal = {"pb": "lead", "cd": "cadmium", "as": "arsenic", "hg": "mercury"}.get(metal, metal)
         madl[metal] = _coa_number(match.group("value"))
 
-    scope = "raw_material" if re.search(r"\braw material\b", low_text) else "finished_product"
-    if scope == "raw_material" and re.search(r"not tested|before dilution|not the finished|finished product not", low_text):
+    scope = "raw_material" if raw_re.search(low_text) else "finished_product"
+    if scope == "raw_material":
+        # a raw-material / bulk / API certificate never verifies the finished product (EN/FR/DE labels)
         insufficient = True
         checks.append({"rule": "raw_material_not_finished_product", "status": "INSUFFICIENT_DATA"})
+        checks.append({"rule": "RAW_MATERIAL_ONLY", "status": "INSUFFICIENT_DATA"})
 
     for line in lines:
         low = line.lower()
@@ -1933,6 +1988,11 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
                 proven = True
                 checks.append({"rule": "by_input_on_contaminant", "status": "CRITICAL"})
             else:
+                percents = re.findall(r"(?<![0-9])(\d{1,3}(?:[.,]\d{1,2})?)\s*%", low)
+                if len(percents) >= blend_pct_min:
+                    insufficient = True
+                    checks.append({"rule": "by_input_botanical_blend_unverifiable", "status": "INSUFFICIENT_DATA"})
+                    continue
                 percent = re.search(r"(?<![0-9])(\d{1,3}(?:[.,]\d{1,2})?)\s*%", low)
                 carrier = "on carrier" in low or (percent is not None and _coa_number(percent.group(1)) <= 1.0)
                 if _COA_SMALL_MOLECULE.search(low) and not carrier and not _COA_METHOD.search(text):
@@ -1948,17 +2008,27 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
         if re.search(r"ph\.\s*eur|5\.1\.4", low):
             checks.append({"rule": "ph_eur_5_1_4_pharmacopoeia_reference", "status": "INFO"})
         if re.search(r"cfu\s*/\s*g|ufc\s*/\s*g|kbe\s*/\s*g", low):
-            counts = [_coa_sci(match) for match in _COA_SCI.finditer(low)]
+            head = low.split("specification")[0]
+            counts = [_coa_sci(match) for match in _COA_SCI.finditer(head)]
             spec = _COA_SPEC.search(low)
             if counts and spec:
                 limit = _coa_sci(spec) if spec.group("exp") or spec.group("exp2") else _coa_number(spec.group("mantissa"))
                 if max(counts) > limit:
                     proven = True
                     checks.append({"rule": "microbiology_count_above_specification", "status": "CRITICAL"})
-        if "moah" in low:
+            elif counts:
+                ceiling = None
+                if re.search(r"total aerobic|\btvc\b|\btamc\b|aerobic plate|aérobic|aerobe", low):
+                    ceiling = float(ph_eur.get("total_aerobic", 10000))
+                elif re.search(r"yeast|mould|mold|levure|moisissure|hefe|schimmel", low):
+                    ceiling = float(ph_eur.get("yeast_mould", 100))
+                if ceiling is not None and max(counts) > ceiling:
+                    proven = True
+                    checks.append({"rule": "microbiology_above_ph_eur_5_1_4", "status": "CRITICAL"})
+        if moah_re.search(low):
             value_match = _COA_VALUE.search(line)
             stated = _COA_MOAH_LIMIT.search(line)
-            legal = MOAH_CAPS.get("2027-01-01", 10.0)
+            legal = float(moah_caps.get("2027-01-01", 10.0))
             stated_value = _coa_number(stated.group("value")) if stated else None
             value_mg = _coa_number(value_match.group("value")) * _coa_unit_factor(value_match.group("unit")) if value_match else None
             if stated_value is not None and abs(stated_value - legal) > 0.05:
@@ -1969,7 +2039,7 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
                 checks.append({"rule": "moah_above_maximum_level", "status": "CRITICAL"})
             else:
                 checks.append({"rule": "moah_within_maximum_level", "status": "PASS"})
-        for metal, pattern in _COA_METALS:
+        for metal, pattern in metal_patterns:
             if metal in heavy_metal_verdicts or not pattern.search(low):
                 continue
             if "prop 65" in low or "madl" in low:
@@ -1983,7 +2053,7 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
                 # a censored result ("<0.05 mg/kg") states its own reporting limit when no LOQ is printed
                 if loq is None and concentration is not None:
                     loq = concentration
-                if loq is None or loq > 0.10:
+                if loq is None or loq > loq_room:
                     heavy_metal_verdicts[metal] = "UNVERIFIABLE_LOQ_TOO_HIGH"
                     loq_verifiable = False
                     loq_unverifiable.append(metal)
@@ -1991,7 +2061,7 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
                 else:
                     heavy_metal_verdicts[metal] = "COMPLIANCE_VERIFIABLE"
             elif concentration is not None:
-                limit = EU_CONCENTRATION_CAPS_MG_KG.get(metal)
+                limit = eu_caps.get(metal) if metal in eu_caps else EU_CONCENTRATION_CAPS_MG_KG.get(metal)
                 if limit is not None and concentration > limit:
                     heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
                     proven = True
@@ -1999,16 +2069,19 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
                     heavy_metal_verdicts[metal] = "COMPLIANCE_VERIFIABLE"
                 if serving:
                     exposure = concentration * serving
-                    madl_value = madl.get(metal)
+                    madl_value = madl.get(metal) if madl.get(metal) is not None else prop65_defaults.get(metal)
                     if madl_value is not None and exposure > madl_value:
                         heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
                         proven = True
                         checks.append({"rule": "prop65_madl_exceeded", "status": "CRITICAL"})
-                    usp = EXPOSURE_UG_PER_DAY.get(f"usp_{metal}")
+                    usp = usp_defaults.get(metal, EXPOSURE_UG_PER_DAY.get(f"usp_{metal}"))
                     if usp is not None and exposure > usp:
                         heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
                         proven = True
 
+    if "arsenic" in heavy_metal_verdicts and speciation_absent_re.search(low_text):
+        insufficient = True
+        checks.append({"rule": "arsenic_speciation_missing", "status": "INSUFFICIENT_DATA"})
     if not re.search(r"17025|ilac", text, re.IGNORECASE):
         checks.append({"rule": "iso_17025_scope_not_stated", "status": "INFO"})
 
