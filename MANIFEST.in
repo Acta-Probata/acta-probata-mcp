@@ -3,3 +3,5 @@ include README.md
 include smithery.yaml
 include CITATION.cff
 recursive-include skills *.md
+
+exclude Dockerfile
