@@ -44,9 +44,14 @@ def test_magnesium_bisglycinate_at_the_ceiling_passes():
     assert "AP-M08" in result["ap_codes"]
 
 
-def test_magnesium_bisglycinate_rounding_band_is_info():
-    assert check_stoichiometry("magnesium bisglycinate", 1000, 148.0)["status"] == "INFO"
-    assert check_stoichiometry("magnesium glycinate", 1000, 150.0)["status"] == "INFO"
+def test_magnesium_bisglycinate_rounding_band_stays_pass_with_an_advisory_note():
+    rounded = check_stoichiometry("magnesium bisglycinate", 1000, 148.0)
+    assert rounded["status"] == "PASS"
+    assert rounded["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
+    assert rounded["advisory_notes"] and "tolerance" in rounded["advisory_notes"][0]
+    glycinate = check_stoichiometry("magnesium glycinate", 1000, 150.0)
+    assert glycinate["status"] == "PASS"
+    assert glycinate["advisory_notes"]
 
 
 def test_magnesium_bisglycinate_above_fifteen_percent_is_warn():
@@ -55,20 +60,33 @@ def test_magnesium_bisglycinate_above_fifteen_percent_is_warn():
     assert "AP-M03" in result["ap_codes"]
 
 
-def test_di_magnesium_malate_is_never_warned():
-    for elemental in (160, 200, 220, 230):
-        result = check_stoichiometry("magnesium malate", 1000, elemental)
-        assert result["status"] == "INFO", elemental
-        assert "di-magnesium malate" in result["calculations"]["reading"]
-    assert check_stoichiometry("di-magnesium malate", 1000, 220.0)["status"] == "PASS"
+def test_ambiguous_generic_malate_needs_human_review_and_named_di_magnesium_is_accepted():
+    for elemental in (160, 200, 220, 225):
+        ambiguous = check_stoichiometry("magnesium malate", 1000, elemental)
+        assert ambiguous["status"] == "INSUFFICIENT_DATA", elemental
+        assert ambiguous["verdict_class"] == "INSUFFICIENT_DATA"
+        assert ambiguous["human_review_required"] is True
+        assert ambiguous["reason"] == "AMBIGUOUS_SALT_HYDRATION_OR_GRADE"
+        assert "di-magnesium malate" in ambiguous["calculations"]["reading"].lower()
+    explicit = check_stoichiometry("di-magnesium malate", 1000, 220.0)
+    assert explicit["status"] == "PASS"
+    assert explicit["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
+    band = check_stoichiometry("di-magnesium malate", 1000, 225.0)
+    assert band["status"] == "PASS" and band["advisory_notes"]
     assert check_stoichiometry("di-magnesium malate", 1000, 250.0)["status"] == "WARN"
+    assert check_stoichiometry("di-magnesium malate", 1000, 250.0)["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
+    # above every malate form: proven impossibility, not ambiguity
+    assert check_stoichiometry("magnesium malate", 1000, 250.0)["status"] == "WARN"
 
 
 def test_zinc_gluconate_and_unknown_salt():
     assert check_stoichiometry("zinc gluconate", 500, 71.75)["status"] == "PASS"
     assert check_stoichiometry("zinc gluconate", 500, 90.0)["status"] == "WARN"
     unknown = check_stoichiometry("magic chelate", 500, 50.0)
-    assert unknown["status"] == "INFO"
+    assert unknown["status"] == "INSUFFICIENT_DATA"
+    assert unknown["verdict_class"] == "INSUFFICIENT_DATA"
+    assert unknown["human_review_required"] is True
+    assert unknown["reason"] == "UNIDENTIFIED_SALT_OR_GRADE"
     assert unknown["calculations"]["salt_resolved"] is None
 
 
@@ -423,20 +441,24 @@ def test_label_parser_counts_powder_mass_without_equivalence_or_iu_double_count(
 
 
 def test_label_parser_reads_salt_pair_and_keeps_the_malate_exception():
-    bisglycinate = parse_and_audit_label_text("Magnesium bisglycinate 585 mg (providing 82.5 mg elemental magnesium)")
+    bisglycinate = parse_and_audit_label_text(
+        "Serving size: 2 capsules\nMagnesium bisglycinate 585 mg (providing 82.5 mg elemental magnesium)"
+    )
     entry = bisglycinate["calculations"]["stoichiometry"][0]
     assert entry["salt"] == "magnesium_bisglycinate"
-    assert entry["status"] == "INFO"
+    assert entry["status"] == "PASS"
     assert entry["theoretical_max_mg"] == 82.48
+    assert bisglycinate["advisory_notes"]
 
-    malate = parse_and_audit_label_text("Di-Magnesium Malate 800 mg (providing 176 mg magnesium)")
+    malate = parse_and_audit_label_text("Serving size: 2 capsules\nDi-Magnesium Malate 800 mg (providing 176 mg magnesium)")
     malate_entry = malate["calculations"]["stoichiometry"][0]
     assert "malate" in malate_entry["salt"]
     assert malate_entry["status"] != "WARN"
 
-    inflated = parse_and_audit_label_text("Magnesium bisglycinate 100 mg (providing 90 mg elemental magnesium)")
+    inflated = parse_and_audit_label_text("Serving size: 2 capsules\nMagnesium bisglycinate 100 mg (providing 90 mg elemental magnesium)")
     assert inflated["calculations"]["stoichiometry"][0]["status"] == "WARN"
     assert inflated["status"] in ("WARN", "CRITICAL")
+    assert inflated["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
 
 
 def test_label_parser_reports_standardised_extracts_and_blend_bounds():
@@ -465,6 +487,97 @@ def test_label_parser_handles_a_powder_serving_without_capsule_window():
     assert powder["calculations"]["counted_powder_mg"] == 3500.0
     capsule = powder["calculations"].get("capsule") or {}
     assert capsule.get("dosage_form") == "powder"
+
+
+# ---------------------------------------------------------------------------
+# v1.2.0 epistemic verdicts: truncation guard, advisory notes, ambiguity, ledger
+# ---------------------------------------------------------------------------
+
+REMEDIATION = (
+    "Re-call parse_and_audit_label_text with the complete, verbatim label text including serving size "
+    "and all printed ingredient lines."
+)
+
+
+def test_truncated_label_without_serving_size_is_insufficient_data_not_pass_or_warn():
+    truncated = parse_and_audit_label_text(
+        "Ingredient 1: Magnesium bisglycinate 220 mg (providing 31.0 mg elemental magnesium)\n"
+        "Ingredient 2: Botanical extract 230 mg\n"
+        "Ingredient 4: Vitamin D3 50 ug (2,000 IU)"
+    )
+    assert truncated["status"] == "INSUFFICIENT_DATA"
+    assert truncated["verdict_class"] == "INSUFFICIENT_DATA"
+    assert truncated["missing_fields"] == ["serving_size_or_unit_count"]
+    assert truncated["remediation"] == REMEDIATION
+    assert truncated["human_review_required"] is True
+    assert truncated["calculations"]["findings"] == []
+    assert truncated["calculations"]["capsule"] is None
+
+
+def test_label_without_any_usable_ingredient_line_is_insufficient_data():
+    empty_lines = parse_and_audit_label_text("Supplement facts\nSee packaging for details")
+    assert empty_lines["status"] == "INSUFFICIENT_DATA"
+    assert empty_lines["verdict_class"] == "INSUFFICIENT_DATA"
+    assert empty_lines["missing_fields"] == ["parseable_ingredient_lines"]
+    assert empty_lines["remediation"] == REMEDIATION
+
+
+def test_rounding_advisory_does_not_degrade_a_compliant_label_below_pass():
+    label = (
+        "Serving size: 2 capsules\n"
+        "Magnesium bisglycinate 1000 mg (providing 142.5 mg elemental magnesium)"
+    )
+    result = parse_and_audit_label_text(label)
+    assert result["status"] == "PASS"
+    assert result["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
+    assert result["advisory_notes"]
+    assert all(finding["status"] != "INFO" for finding in result["calculations"]["findings"])
+    assert result["calculations"]["capsule"]["mg_per_capsule"] == 500.0
+    capsule_finding = next(f for f in result["calculations"]["findings"] if f["rule"] == "capsule_fill")
+    assert capsule_finding["status"] == "PASS"
+
+
+def test_ambiguous_salt_alias_in_a_label_returns_insufficient_data():
+    label = (
+        "Serving size: 2 capsules\n"
+        "Magnesium malate 1000 mg (providing 176 mg elemental magnesium)"
+    )
+    result = parse_and_audit_label_text(label)
+    assert result["status"] == "INSUFFICIENT_DATA"
+    assert result["verdict_class"] == "INSUFFICIENT_DATA"
+    assert result["human_review_required"] is True
+    assert result["reason"] == "AMBIGUOUS_SALT_HYDRATION_OR_GRADE"
+
+
+def test_counted_and_excluded_lines_make_the_arithmetic_auditable():
+    result = parse_and_audit_label_text(LABEL)
+    counts = result["calculations"]
+    assert counts["counted_mass_source"].startswith("sum of printed physical masses")
+    assert [entry["retained_mg"] for entry in counts["counted_lines"]] == [585.0, 900.0, 1000.0, 0.025]
+    assert counts["authoritative_total_mg_per_capsule"] == round(2485.025 / 2, 3)
+    reasons = {entry["reason"] for entry in counts["excluded_lines"]}
+    assert reasons == {
+        "dry_herb_equivalence_not_physical_mass",
+        "iu_or_trace_unit",
+        "elemental_sub_declaration_already_counted_in_salt",
+    }
+    dry = next(entry for entry in counts["excluded_lines"] if entry["reason"] == "dry_herb_equivalence_not_physical_mass")
+    assert dry["excluded_mg"] == 550.0
+    elemental = next(entry for entry in counts["excluded_lines"] if entry["reason"] == "elemental_sub_declaration_already_counted_in_salt")
+    assert elemental["excluded_mg"] == 82.5
+
+
+def test_every_tool_answer_carries_the_four_level_verdict_class():
+    values = {"PROVEN_ARITHMETIC_ANOMALY", "PROBABLE_ANOMALY", "INSUFFICIENT_DATA", "COMPLIANT_NO_ANOMALY_DETECTED"}
+    assert set(check_stoichiometry("magnesium bisglycinate", 1000, 160.0)) >= {"verdict_class", "advisory_notes"}
+    assert check_stoichiometry("magnesium bisglycinate", 1000, 160.0)["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
+    assert check_proprietary_blend(1000, 5)["verdict_class"] in values
+    assert check_capsule_capacity(700, 1)["verdict_class"] == "PROBABLE_ANOMALY"
+    assert check_capsule_capacity(960, 1)["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
+    assert check_heavy_metals_loq("lead", 2, 0.05, below_loq=True)["verdict_class"] in values
+    assert check_eu_regulatory_status("beta-NMN", 300)["verdict_class"] in values
+    assert audit_micronutrient_stack([{"name": "Zinc", "dose": 30, "unit": "mg"}])["verdict_class"] in values
+    assert verify_opencoa_document(_document())["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
 
 
 # ---------------------------------------------------------------------------

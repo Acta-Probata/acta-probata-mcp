@@ -133,6 +133,19 @@ SALT_ALIASES = {
 DIMAGNESIUM_MALATE_CEILING = 23.0
 ROUNDING_TOLERANCE = 1.15
 
+# Generic salt names that do not name one stoichiometric form. The same printed name can denote an
+# anhydrous salt, a hydrate or a different element-to-salt ratio (for example 'magnesium malate'
+# covers monomagnesium malate, its trihydrate and di-magnesium malate). When the observed elemental
+# share exceeds the resolved form but remains compatible with another commercial form of the same
+# family, the answer is INSUFFICIENT_DATA (human review) instead of a false WARN.
+AMBIGUOUS_SALT_ALIASES = {
+    "magnesium malate": ["magnesium_malate_1_1", "magnesium_malate_1_1_trihydrate", "magnesium_dimagnesium_malate"],
+    "magnesium citrate": ["magnesium_citrate_3_2", "magnesium_citrate_3_2_nonahydrate", "magnesium_hydrogen_citrate"],
+    "calcium citrate": ["calcium_citrate", "calcium_citrate_tetrahydrate"],
+    "zinc gluconate": ["zinc_gluconate", "zinc_gluconate_trihydrate"],
+    "zinc bisglycinate": ["zinc_bisglycinate", "zinc_bisglycinate_monohydrate"],
+}
+
 # ---------------------------------------------------------------------------
 # Capsule fill physics (AP-M02, v1.1.1)
 # ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import re
 from typing import Any, Iterable, Mapping
 
 from .constants import (
+    AMBIGUOUS_SALT_ALIASES,
     BENCHMARK_BY_METAL,
     CAPSULE_SIZES,
     CEREAL_METHOD,
@@ -44,9 +45,15 @@ from .constants import (
     GENERIC_VITAMIN_A_IU_NOTE,
 )
 
-STATUS_ORDER = {"PASS": 0, "INFO": 1, "WARN": 2, "CRITICAL": 3, "INVALID": 4}
+STATUS_ORDER = {"PASS": 0, "INFO": 1, "INSUFFICIENT_DATA": 2, "WARN": 3, "CRITICAL": 4, "INVALID": 5}
 MASS_TO_MG = {"mg": 1.0, "mcg": 0.001, "ug": 0.001, "µg": 0.001, "g": 1000.0}
 MASS_TO_UG = {"mg": 1000.0, "mcg": 1.0, "ug": 1.0, "µg": 1.0, "g": 1_000_000.0}
+
+PROVEN_ARITHMETIC_ANOMALY = "PROVEN_ARITHMETIC_ANOMALY"
+PROBABLE_ANOMALY = "PROBABLE_ANOMALY"
+INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+COMPLIANT_NO_ANOMALY_DETECTED = "COMPLIANT_NO_ANOMALY_DETECTED"
+VERDICT_CLASSES = (PROVEN_ARITHMETIC_ANOMALY, PROBABLE_ANOMALY, INSUFFICIENT_DATA, COMPLIANT_NO_ANOMALY_DETECTED)
 
 
 def _worst(statuses: Iterable[str]) -> str:
@@ -60,15 +67,36 @@ def _urls(*codes: str) -> list:
     return [SPEC_URL[code] for code in codes if code in SPEC_URL]
 
 
-def _result(status: str, ap_codes: list, calculations: dict, evidence: list, limitations: list) -> dict:
-    return {
+def _default_verdict_class(status: str) -> str:
+    if status in ("WARN", "CRITICAL"):
+        return PROVEN_ARITHMETIC_ANOMALY
+    if status in ("INSUFFICIENT_DATA", "INVALID"):
+        return INSUFFICIENT_DATA
+    return COMPLIANT_NO_ANOMALY_DETECTED
+
+
+def _result(
+    status: str,
+    ap_codes: list,
+    calculations: dict,
+    evidence: list,
+    limitations: list,
+    verdict_class: str | None = None,
+    advisory_notes: list | None = None,
+    **extra: Any,
+) -> dict:
+    payload = {
         "status": status,
+        "verdict_class": verdict_class or _default_verdict_class(status),
+        "advisory_notes": list(advisory_notes or []),
         "ap_codes": ap_codes,
         "calculations": calculations,
         "evidence_basis": evidence,
         "limitations": limitations,
         "canonical_urls": _urls(*[code.split()[0].rstrip(",") for code in ap_codes]),
     }
+    payload.update(extra)
+    return payload
 
 
 def _round(value: float, digits: int = 2) -> float:
@@ -95,16 +123,27 @@ def _resolve_salt(salt_type: str):
 def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float) -> dict:
     """Compare the labelled elemental mass with the theoretical share of the named salt.
 
-    Di-magnesium malate (CAS 671197-50-5) is accepted up to 23% magnesium and is never flagged.
+    Read the result through ``verdict_class``: ``WARN`` is a proven arithmetic anomaly (the elemental
+    share cannot come from that quantity of the salt), a rounded label value inside the 15% tolerance
+    is a ``PASS`` carrying an ``advisory_notes`` entry, and an ambiguous generic salt name such as
+    'magnesium malate' whose ratio matches another commercial form (hydrate, mono- or di-magnesium
+    malate) returns ``INSUFFICIENT_DATA`` with ``human_review_required`` true rather than a false
+    warning. Di-magnesium malate (CAS 671197-50-5) is accepted up to 23% magnesium and is never
+    flagged.
     """
+    raw_name = str(salt_type or "").strip().lower().replace(" (3:2)", "")
     key = _resolve_salt(salt_type)
+    ambiguous_forms = AMBIGUOUS_SALT_ALIASES.get(raw_name)
     if key is None:
         return _result(
-            "INFO",
+            "INSUFFICIENT_DATA",
             ["AP-M08"],
-            {"salt_resolved": None},
+            {"salt_resolved": None, "salt_input": str(salt_type or ""), "reason": "UNIDENTIFIED_SALT_OR_GRADE"},
             ["AP-M08 lists the anhydrous elemental share of the reference salts."],
             [f"Salt not recognised: {salt_type}. Supported keys: {', '.join(sorted(MINERAL_SALTS))}."],
+            verdict_class=INSUFFICIENT_DATA,
+            human_review_required=True,
+            reason="UNIDENTIFIED_SALT_OR_GRADE",
         )
     if not isinstance(compound_mg, (int, float)) or not isinstance(elemental_mg, (int, float)) or compound_mg <= 0:
         return _result(
@@ -145,25 +184,78 @@ def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float)
         "The calculation assumes the anhydrous form printed on the label; a hydrate lowers the share and is reported here as a lower ceiling, never as a breach.",
         "A ratio below the ceiling is consistent; it does not prove the salt identity, which needs a barcode or an HPTLC fingerprint on the raw material.",
     ]
+    advisory_notes: list[str] = []
+    verdict_class: str | None = None
+
+    # Generic salt name that can denote several commercial forms. When the ratio exceeds the resolved
+    # form but stays compatible with another form of the same family, the document is ambiguous.
+    if ambiguous_forms and observed > percent:
+        family_max = max(
+            DIMAGNESIUM_MALATE_CEILING if form == "magnesium_dimagnesium_malate" else MINERAL_SALTS[form]["percent"]
+            for form in ambiguous_forms
+        )
+        if observed <= family_max:
+            forms = [
+                {
+                    "salt": form,
+                    "name": MINERAL_SALTS[form]["name"],
+                    "hydration": MINERAL_SALTS[form]["hydration"],
+                    "percent": MINERAL_SALTS[form]["percent"],
+                }
+                for form in ambiguous_forms
+            ]
+            reason = "AMBIGUOUS_SALT_HYDRATION_OR_GRADE"
+            calculations.update(
+                {
+                    "salt_input": str(salt_type),
+                    "possible_forms": forms,
+                    "family_max_ceiling_percent": family_max,
+                    "reason": reason,
+                    "reading": (
+                        f"Observed share {_round(observed)}% exceeds {salt['name']} ({percent}%) but remains compatible "
+                        f"with another commercial form of the same family ({', '.join(form['name'] for form in forms)}). "
+                        "The printed salt name does not state hydration or grade: human review required."
+                    ),
+                }
+            )
+            return _result(
+                "INSUFFICIENT_DATA",
+                ["AP-M03", "AP-M08"],
+                calculations,
+                evidence
+                + [
+                    "AP-M08: the same printed generic name can denote an anhydrous salt, a hydrate or a different element-to-salt ratio.",
+                ],
+                limitations
+                + [
+                    "The ratio is not a breach: it is compatible with a valid commercial form of the same salt family.",
+                ],
+                verdict_class=INSUFFICIENT_DATA,
+                advisory_notes=advisory_notes,
+                human_review_required=True,
+                reason=reason,
+            )
+
     if observed <= percent:
         status = "PASS"
         note = "Observed share is at or below the theoretical ceiling of the named salt."
     elif "malate" in key:
         if observed <= DIMAGNESIUM_MALATE_CEILING:
-            status = "INFO"
+            status = "PASS"
             note = (
-                "Observed share is above monomagnesium malate (15.54%) and within the di-magnesium malate "
-                f"ceiling (22.05% average, accepted to {DIMAGNESIUM_MALATE_CEILING}% Mg). Compatible with "
-                "di-magnesium malate, CAS 671197-50-5: never a breach."
+                "Observed share is within the di-magnesium malate accepted grade ceiling "
+                f"({DIMAGNESIUM_MALATE_CEILING}% Mg; average 22.05%, CAS 671197-50-5): never a breach."
             )
+            advisory_notes.append(note)
         else:
             status = "WARN"
             note = "Observed share is above the di-magnesium malate ceiling of 23% magnesium: the arithmetic is not possible for any malate salt."
     else:
         upper = 15.00 if key == "magnesium_bisglycinate" else percent * ROUNDING_TOLERANCE
         if observed <= upper:
-            status = "INFO"
+            status = "PASS"
             note = f"Observed share is slightly above the theoretical ceiling (rounded label value); within the tolerance of {_round(upper)}%."
+            advisory_notes.append(note)
         else:
             status = "WARN"
             note = (
@@ -171,7 +263,7 @@ def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float)
                 f"(tolerance {_round(upper)}%): the elemental mass cannot come from this quantity of the compound."
             )
     calculations["reading"] = note
-    return _result(status, ["AP-M03", "AP-M08"], calculations, evidence, limitations)
+    return _result(status, ["AP-M03", "AP-M08"], calculations, evidence, limitations, verdict_class=verdict_class, advisory_notes=advisory_notes)
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +332,15 @@ def check_capsule_capacity(
     capsule_size: str = "00",
     density_profile: str = "standard",
 ) -> dict:
-    """Compare the counted powder mass per capsule with the physical fill window."""
+    """Compare the counted powder mass per capsule with the physical fill window.
+
+    Pass the counted physical powder mass only: never add dry-herb equivalence statements
+    ('equiv. to 3,000 mg dry root') or IU to ``total_active_mg``. When a label is provided, call
+    ``parse_and_audit_label_text`` first and reuse its ``authoritative_total_mg_per_capsule`` rather
+    than summing by hand. A mass inside the window is ``INFO`` with verdict class
+    ``PROBABLE_ANOMALY`` (the upper band needs the assumed density to be met); a mass above the
+    window is ``WARN`` (proven physical breach).
+    """
     form = str(dosage_form or "hard_capsule").strip().lower()
     count = int(capsule_count or 0)
     total = float(total_active_mg or 0)
@@ -313,6 +413,7 @@ def check_capsule_capacity(
             "The window is an assumption made explicit: a denser powder can hold more and a lighter one less.",
             "Dry-herb equivalence statements ('equiv. to 3,000 mg dry root') are not powder mass and must be excluded from the count.",
         ],
+        verdict_class=PROBABLE_ANOMALY if status == "INFO" else None,
     )
 
 
@@ -922,14 +1023,32 @@ def _label_rows(label_text: str) -> list[dict]:
 
 
 def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", density_profile: str = "standard") -> dict:
-    """Parse a supplement label written as free text and run the deterministic checks on it.
+    """Parse a complete supplement label written as free text and run the deterministic checks on it.
 
-    The parser extracts the numeric lines, then applies AP-M01 (proprietary blend bound), AP-M02 (mass per
-    capsule against the fill window of the named capsule size and density profile), AP-M03 / AP-M08
-    (salt mass versus elemental mass, di-magnesium malate accepted up to its ceiling) and reports the
-    standardised extracts (mass x percentage). Dry-herb equivalence statements ('equiv. to 3,000 mg dry
-    root') and IU are not powder mass; on a salt line only the compound mass is counted, never the
-    elemental mass as well, so nothing is counted twice.
+    Always call this tool first with the label text exactly as printed, verbatim and not summarised:
+    the serving-size line ('Serving size: N capsules') and every ingredient line must be present. The
+    parser detects a truncated document: when ingredient masses are present but the serving-size line
+    is missing, or when no usable ingredient line is found, it returns ``INSUFFICIENT_DATA`` with
+    ``missing_fields`` and a ``remediation`` instruction instead of a PASS or WARN verdict. Re-call it
+    with the complete label text, or conclude that the evidence is insufficient.
+
+    Read the answer through ``verdict_class``: ``PROVEN_ARITHMETIC_ANOMALY`` (a deterministic breach:
+    salt stoichiometry above tolerance, mass above the physical capsule fill window),
+    ``PROBABLE_ANOMALY`` (conditional alert, e.g. a mass inside the fill window whose upper band needs
+    the assumed density), ``INSUFFICIENT_DATA`` (truncated label or ambiguous generic salt hydration,
+    with ``human_review_required`` true) or ``COMPLIANT_NO_ANOMALY_DETECTED``. A rounding tolerance
+    inside 15% is reported in ``advisory_notes`` and never degrades ``status`` below PASS.
+
+    ``calculations`` carries ``counted_lines`` (lines summed into the powder mass, with the retained
+    mg), ``excluded_lines`` (each excluded line or token with its reason: dry-herb equivalence, IU,
+    elemental sub-declaration already counted in the salt compound), ``counted_mass_source`` and
+    ``authoritative_total_mg_per_capsule``. Never override that authoritative total or the verdict
+    with mental arithmetic; never add dry-herb 'equiv. to' lines in check_capsule_capacity.
+
+    The parser applies AP-M01 (proprietary blend bound), AP-M02 (mass per capsule against the fill
+    window of the named capsule size and density profile), AP-M03 / AP-M08 (salt mass versus
+    elemental mass; ambiguous generic salt names return INSUFFICIENT_DATA, di-magnesium malate
+    accepted up to its ceiling) and reports the standardised extracts (mass x percentage).
     """
     text = str(label_text or "")
     if not text.strip():
@@ -954,19 +1073,28 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
     statuses: list[str] = []
     ap_codes: set[str] = set()
     findings: list[dict] = []
+    advisory_notes: list[str] = []
+    verdict_flags: set[str] = set()
     counted_mg = 0.0
-    counted_lines = 0
+    counted_lines: list[dict] = []
+    excluded_lines: list[dict] = []
+    counted_line_count = 0
     stoichiometry_results: list[dict] = []
     blend_results: list[dict] = []
     extract_results: list[dict] = []
     parsed_lines: list[dict] = []
+    human_review_required = False
+    insufficient_reasons: list[str] = []
 
     for index, row in enumerate(rows):
         line = row["text"]
         if _MACRO_LINE.match(line):
             continue
         masses = [token for token in row["tokens"] if token["mg"] is not None]
+        iu_tokens = [token for token in row["tokens"] if token["mg"] is None]
         if not masses:
+            for token in iu_tokens:
+                excluded_lines.append({"line": line, "reason": "iu_or_trace_unit", "raw": token["raw"], "excluded_mg": None})
             continue
         parsed_lines.append({"line": line, "amounts": [{"value": token["value"], "unit": token["unit"], "mg": round(token["mg"], 3)} for token in masses]})
 
@@ -1008,51 +1136,163 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
         if salt_key is not None and len(masses) >= 2 and _ELEMENTAL_CUE.search(line):
             # a salt mass is always larger than the elemental share it carries: the larger mass is the
             # compound, the smaller one the elemental mass, whatever the order on the line
-            ordered = sorted((token["mg"] for token in masses), reverse=True)
-            compound = ordered[0]
-            elemental = ordered[1]
-            if elemental >= compound:
-                compound = masses[0]["mg"]
-                elemental = masses[1]["mg"]
-            result = check_stoichiometry(salt_key, round(compound, 3), round(elemental, 3))
+            ordered_tokens = sorted(masses, key=lambda token: token["mg"], reverse=True)
+            compound_token = ordered_tokens[0]
+            elemental_token = ordered_tokens[1]
+            if elemental_token["mg"] >= compound_token["mg"]:
+                compound_token = masses[0]
+                elemental_token = masses[1]
+            compound = compound_token["mg"]
+            elemental = elemental_token["mg"]
+            lowered_line = line.lower()
+            matched_alias = next(
+                (alias for alias in sorted(SALT_ALIASES, key=len, reverse=True) if alias in lowered_line),
+                None,
+            )
+            salt_input = matched_alias if matched_alias in AMBIGUOUS_SALT_ALIASES else salt_key
+            result = check_stoichiometry(salt_input, round(compound, 3), round(elemental, 3))
             stoichiometry_results.append(
                 {"line": line, "salt": salt_key, "compound_mg": round(compound, 2), "elemental_mg": round(elemental, 2), "result": result}
             )
             statuses.append(result["status"])
             ap_codes.update(result["ap_codes"])
-            findings.append({"rule": "stoichiometry", "status": result["status"], "detail": result["calculations"].get("reading", "")})
-            # counted mass: the compound only, so the elemental mass is never counted twice
-            if not _EQUIVALENT_LINE.search(line):
+            advisory_notes.extend(result.get("advisory_notes") or [])
+            findings.append(
+                {
+                    "rule": "stoichiometry",
+                    "status": result["status"],
+                    "verdict_class": result.get("verdict_class"),
+                    "detail": result["calculations"].get("reading", ""),
+                }
+            )
+            if result["status"] == "INSUFFICIENT_DATA":
+                human_review_required = True
+                insufficient_reasons.append(result.get("reason") or "AMBIGUOUS_SALT_HYDRATION_OR_GRADE")
+            # counted mass: the compound only, so the elemental mass is never counted twice; a whole
+            # dry-herb equivalence line is excluded, as on any other ingredient line.
+            if _EQUIVALENT_LINE.search(line):
+                excluded_lines.append(
+                    {
+                        "line": line,
+                        "reason": "dry_herb_equivalence_not_physical_mass",
+                        "excluded_mg": round(sum(token["mg"] for token in masses), 3),
+                    }
+                )
+            else:
                 counted_mg += compound
-                counted_lines += 1
+                counted_line_count += 1
+                counted_lines.append(
+                    {"line": line, "retained_mg": round(compound, 3), "basis": "compound_mass_of_salt"}
+                )
+                excluded_lines.append(
+                    {
+                        "line": line,
+                        "reason": "elemental_sub_declaration_already_counted_in_salt",
+                        "raw": elemental_token["raw"],
+                        "excluded_mg": round(elemental_token["mg"], 3),
+                    }
+                )
+            for token in iu_tokens:
+                excluded_lines.append({"line": line, "reason": "iu_or_trace_unit", "raw": token["raw"], "excluded_mg": None})
             continue
 
+        # A line carrying a dry-herb equivalence statement ('equiv. to 300 mg dry root') is never
+        # powder mass: the whole line is excluded from the physical total.
         if _EQUIVALENT_LINE.search(line):
+            excluded_lines.append(
+                {
+                    "line": line,
+                    "reason": "dry_herb_equivalence_not_physical_mass",
+                    "excluded_mg": round(sum(token["mg"] for token in masses), 3),
+                }
+            )
+            for token in iu_tokens:
+                excluded_lines.append({"line": line, "reason": "iu_or_trace_unit", "raw": token["raw"], "excluded_mg": None})
             continue
-        # a token preceded by an equivalence cue belongs to a dry-herb equivalence statement, not to the fill
+        # a token preceded by an equivalence cue also belongs to an equivalence statement, not to the fill
         kept = [token for token in masses if not token["equivalence"]]
+        dropped = [token for token in masses if token["equivalence"]]
+        if dropped:
+            excluded_lines.append(
+                {
+                    "line": line,
+                    "reason": "dry_herb_equivalence_not_physical_mass",
+                    "raw": ", ".join(token["raw"] for token in dropped),
+                    "excluded_mg": round(sum(token["mg"] for token in dropped), 3),
+                }
+            )
+        for token in iu_tokens:
+            excluded_lines.append({"line": line, "reason": "iu_or_trace_unit", "raw": token["raw"], "excluded_mg": None})
         if kept:
-            counted_mg += sum(token["mg"] for token in kept)
-            counted_lines += 1
+            retained = sum(token["mg"] for token in kept)
+            counted_mg += retained
+            counted_line_count += 1
+            counted_lines.append({"line": line, "retained_mg": round(retained, 3), "basis": "declared_mass"})
 
-    # Capsule fill: only for a two-piece hard capsule reading.
+    # Serving line and truncation guard. A label amputated of its serving-size line, or a text with no
+    # usable ingredient line, never receives a PASS or WARN verdict.
     serving = _LABEL_SERVING.search(text)
     capsules = int(serving.group("count")) if serving else None
     form = serving.group("form").lower() if serving else ""
-    if capsules and ("capsule" in form or "caplet" in form or "tablet" in form or "gumm" in form or "scoop" in form or "softgel" in form):
-        dosage_form = "softgel" if "softgel" in form else ("tablet" if ("tablet" in form or "caplet" in form or "gumm" in form) else ("powder" if "scoop" in form else "hard_capsule"))
-        capsule = check_capsule_capacity(round(counted_mg, 3), capsules, dosage_form, capsule_size, density_profile)
-        statuses.append(capsule["status"])
-        ap_codes.update(capsule["ap_codes"])
-        findings.append({"rule": "capsule_fill", "status": capsule["status"], "detail": capsule["calculations"].get("reading", "")})
-    else:
-        capsule = None
+    truncated = bool(parsed_lines) and serving is None
+    no_usable_line = not parsed_lines
+    insufficient = truncated or no_usable_line
 
-    status = _worst(statuses) if statuses else "PASS"
+    capsule = None
+    authoritative_total = round(counted_mg / capsules, 3) if (capsules and not insufficient) else None
+    if insufficient:
+        status = "INSUFFICIENT_DATA"
+        findings = []
+        stoichiometry_results = []
+        blend_results = []
+        extract_results = []
+        advisory_notes = []
+        malformed_lines = 0
+        missing_fields = ["serving_size_or_unit_count"] if truncated else ["parseable_ingredient_lines"]
+        remediation = "Re-call parse_and_audit_label_text with the complete, verbatim label text including serving size and all printed ingredient lines."
+        verdict_class = INSUFFICIENT_DATA
+        statuses = []
+        ap_codes = {"AP-M01", "AP-M02", "AP-M03"}
+        human_review_required = True
+    else:
+        if capsules and ("capsule" in form or "caplet" in form or "tablet" in form or "gumm" in form or "scoop" in form or "softgel" in form):
+            dosage_form = "softgel" if "softgel" in form else ("tablet" if ("tablet" in form or "caplet" in form or "gumm" in form) else ("powder" if "scoop" in form else "hard_capsule"))
+            capsule = check_capsule_capacity(round(counted_mg, 3), capsules, dosage_form, capsule_size, density_profile)
+            statuses.append(capsule["status"])
+            ap_codes.update(capsule["ap_codes"])
+            if capsule["status"] == "WARN":
+                verdict_flags.add(PROVEN_ARITHMETIC_ANOMALY)
+            elif capsule["status"] == "INFO":
+                verdict_flags.add(PROBABLE_ANOMALY)
+            findings.append({"rule": "capsule_fill", "status": capsule["status"], "detail": capsule["calculations"].get("reading", "")})
+        for entry in stoichiometry_results:
+            cls = entry["result"].get("verdict_class")
+            if entry["result"]["status"] == "WARN":
+                verdict_flags.add(PROVEN_ARITHMETIC_ANOMALY)
+            elif entry["result"]["status"] == "INSUFFICIENT_DATA":
+                verdict_flags.add(INSUFFICIENT_DATA)
+        # Precedence: proven arithmetic breach, then insufficient data, then probable anomaly.
+        if PROVEN_ARITHMETIC_ANOMALY in verdict_flags:
+            verdict_class = PROVEN_ARITHMETIC_ANOMALY
+        elif INSUFFICIENT_DATA in verdict_flags:
+            verdict_class = INSUFFICIENT_DATA
+        elif PROBABLE_ANOMALY in verdict_flags:
+            verdict_class = PROBABLE_ANOMALY
+        else:
+            verdict_class = COMPLIANT_NO_ANOMALY_DETECTED
+        status = _worst(statuses) if statuses else "PASS"
+
     calculations = {
         "lines_parsed": parsed_lines,
         "counted_powder_mg": round(counted_mg, 3),
         "counted_lines": counted_lines,
+        "counted_lines_count": counted_line_count,
+        "excluded_lines": excluded_lines,
+        "counted_mass_source": (
+            "sum of printed physical masses per serving: salt compound mass counted once, elemental "
+            "sub-declarations excluded, dry-herb equivalence statements excluded, IU excluded"
+        ),
+        "authoritative_total_mg_per_capsule": authoritative_total,
         "capsules_per_serving": capsules,
         "capsule_size": str(capsule_size or "00"),
         "density_profile": str(density_profile or "standard").lower(),
@@ -1072,6 +1312,20 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
         "standardised_extracts": extract_results,
         "findings": findings,
     }
+    extra: dict[str, Any] = {}
+    if insufficient:
+        calculations["missing_fields"] = missing_fields
+        extra = {
+            "missing_fields": missing_fields,
+            "remediation": remediation,
+            "human_review_required": True,
+            "reason": "TRUNCATED_OR_INCOMPLETE_LABEL_TEXT",
+        }
+    elif human_review_required:
+        extra = {
+            "human_review_required": True,
+            "reason": insufficient_reasons[0] if insufficient_reasons else "AMBIGUOUS_SALT_HYDRATION_OR_GRADE",
+        }
     return _result(
         status,
         sorted(ap_codes) or ["AP-M01"],
@@ -1079,13 +1333,16 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
         [
             "AP-M01: a_k <= W / k for a descending list of k ingredients in a proprietary blend.",
             "AP-M02: fill window = capsule volume (mL) x bulk density (g/mL); size 0 = 0.68 mL, 00 = 0.95 mL, 000 = 1.37 mL.",
-            "AP-M03 / AP-M08: elemental share ceilings of the reference salts, di-magnesium malate accepted up to 23% magnesium.",
+            "AP-M03 / AP-M08: elemental share ceilings of the reference salts, ambiguous generic salt names return INSUFFICIENT_DATA, di-magnesium malate accepted up to 23% magnesium.",
         ],
         [
-            "The parser reads the printed text: a missing percentage leaves the marker dose unknown, and a dry-herb equivalence is never powder mass.",
-            "The counted mass is the sum of the printed masses, equivalence statements excluded; on a salt line only the compound mass counts.",
+            "The parser reads the printed text: a missing serving-size line or a missing percentage leaves the answer incomplete, and a dry-herb equivalence is never powder mass.",
+            "The counted mass is the sum of the printed physical masses, equivalence statements excluded; on a salt line only the compound mass counts.",
             "IU is a biological activity unit, not a mass: it is kept in the parsed lines and excluded from the powder mass.",
         ],
+        verdict_class=verdict_class,
+        advisory_notes=advisory_notes,
+        **extra,
     )
 
 

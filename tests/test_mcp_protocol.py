@@ -71,7 +71,9 @@ def test_call_tool_returns_a_json_payload_for_each_tool():
         result = _run(server.call_tool(name, arguments))
         text = _blocks(result)[0].text
         payload = json.loads(text)
-        assert payload["status"] in ("PASS", "INFO", "WARN", "CRITICAL", "INVALID"), name
+        assert payload["status"] in ("PASS", "INFO", "INSUFFICIENT_DATA", "WARN", "CRITICAL", "INVALID"), name
+        assert payload["verdict_class"] in ("PROVEN_ARITHMETIC_ANOMALY", "PROBABLE_ANOMALY", "INSUFFICIENT_DATA", "COMPLIANT_NO_ANOMALY_DETECTED"), name
+        assert isinstance(payload["advisory_notes"], list), name
         assert payload["ap_codes"], name
         assert payload["calculations"], name
         assert payload["evidence_basis"], name
@@ -124,3 +126,18 @@ def test_cli_catalogue_lists_the_tools(capsys):
     assert set(output["tools"]) == EXPECTED_TOOLS
     assert output["resources"] == ["actaprobata://taxonomy/ap-m", "actaprobata://standards/opencoa"]
     assert len(output["specifications"]) == 42
+
+
+def test_web_protocol_and_cli_parity_for_the_truncation_guard():
+    """The MCP server (protocol) returns exactly what the pure Python function returns."""
+    from acta_probata_mcp.tools import parse_and_audit_label_text
+
+    label = "Ingredient 1: Magnesium bisglycinate 220 mg (providing 31.0 mg elemental magnesium)"
+    direct = parse_and_audit_label_text(label)
+    server = build_server()
+    result = _run(server.call_tool("parse_and_audit_label_text", {"label_text": label}))
+    payload = json.loads(_blocks(result)[0].text)
+    assert payload == direct
+    assert payload["verdict_class"] == "INSUFFICIENT_DATA"
+    assert payload["missing_fields"] == ["serving_size_or_unit_count"]
+    assert payload["calculations"]["authoritative_total_mg_per_capsule"] is None

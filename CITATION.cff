@@ -3,7 +3,7 @@ cff-version: 1.2.0
 message: "If you use these tools, please cite them as below."
 type: software
 title: "acta-probata-mcp: deterministic forensics tools for dietary supplement documents"
-version: "1.1.3"
+version: "1.2.0"
 date-released: "2026-12-28"
 license: MIT
 url: "https://actaprobata.org/"
@@ -11,6 +11,9 @@ repository-code: "https://github.com/Acta-Probata/acta-probata-mcp"
 authors:
   - name: "Acta Probata"
 abstract: >-
+  Version 1.2.0 adds a four-level epistemic verdict taxonomy (PROVEN_ARITHMETIC_ANOMALY,
+  PROBABLE_ANOMALY, INSUFFICIENT_DATA, COMPLIANT_NO_ANOMALY_DETECTED), a label truncation
+  detector, an ambiguous salt hydration guard and explicit counted/excluded line accounting.
   A Model Context Protocol server exposing eight deterministic tools for the forensic audit of
   dietary supplement documents (stoichiometry, proprietary blends, capsule fill physics, heavy
   metals and limits of quantification, European regulatory status, micronutrient stack audit,
