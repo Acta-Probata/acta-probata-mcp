@@ -7,6 +7,10 @@ supplement documents. Each tool is a pure function: no network access, no model 
 read. Every answer carries a status, the AP-M specifications it rests on, the arithmetic it
 performed, the primary source of each constant, its limitations and the canonical specification URLs.
 
+Version 1.2.0 adds a four-level epistemic verdict taxonomy (`verdict_class`), a separate list of
+`advisory_notes`, a label truncation detector and an ambiguous salt hydration guard. Every answer
+carries `verdict_class` and `advisory_notes`.
+
 The constants mirror `actaprobata.org` release v1.1.3 (42 specifications, AP-M01 to AP-M42) and the
 `nutra-forensics-bench` repository one to one; a test fails if a value drifts.
 
@@ -66,6 +70,8 @@ Add a stdio server with the command `uvx` and the argument `acta-probata-mcp`, o
 ```json
 {
   "status": "WARN",
+  "verdict_class": "PROVEN_ARITHMETIC_ANOMALY",
+  "advisory_notes": [],
   "ap_codes": ["AP-M03", "AP-M08"],
   "calculations": { "observed_percent": 16.0, "theoretical_max_mg": 141.0, "reading": "..." },
   "evidence_basis": ["AP-M08: Magnesium bisglycinate ... carries 14.1% elemental magnesium."],
@@ -74,10 +80,32 @@ Add a stdio server with the command `uvx` and the argument `acta-probata-mcp`, o
 }
 ```
 
-Statuses: `PASS` (consistent with the rule), `INFO` (documentary observation, rounding tolerance or
-legitimate exception), `WARN` (the arithmetic or the document contradicts the rule), `CRITICAL` (a
-binding ceiling, a prohibition or a missing mandatory element). A status describes a document, never
-a product, and no answer is medical advice.
+Statuses: `PASS` (consistent with the rule; a non-blocking `advisory_note` such as a rounding
+tolerance inside 15% leaves `PASS` intact), `INFO` (documentary observation, conditional reading
+inside an assumed window, or legitimate exception), `INSUFFICIENT_DATA` (missing, truncated or
+ambiguous input, such as a label without its serving-size line or an ambiguous generic salt name;
+never forced into PASS or FAIL, `human_review_required` is true), `WARN` (the arithmetic or the
+document contradicts the rule), `CRITICAL` (a binding ceiling, a prohibition or a missing mandatory
+element). A status describes a document, never a product, and no answer is medical advice.
+
+`verdict_class` is exactly one of `PROVEN_ARITHMETIC_ANOMALY` (deterministic mathematical or
+physical breach), `PROBABLE_ANOMALY` (conditional alert needing a complementary verification),
+`INSUFFICIENT_DATA` (missing, truncated or ambiguous data) and `COMPLIANT_NO_ANOMALY_DETECTED` (no
+documentary anomaly on the provided inputs).
+
+`parse_and_audit_label_text` is the primary entry point and must be called first with the complete,
+verbatim label text (serving size line and every printed ingredient line, never a summary); when the
+serving-size line is absent, pass `serving_size_capsules` as an integer. The payload opens with the
+decisive keys in order: `status`, `verdict_class`, `authoritative_total_mg_per_capsule`,
+`advisory_notes`, then `calculations` with the concise sub-checks `capsule_fill`, `stoichiometry`,
+`proprietary_blend`, `counted_lines` and `excluded_lines` (each excluded line carries
+`dry_herb_equivalence`, `iu_or_trace_unit` or `elemental_sub_declaration`). A mass below the fill
+window is a legal light fill and reads `Within physical capacity (light fill; not an AP-M02 overload
+breach)`. Never add `equivalent to` / `dry herb equivalent` lines in `check_capsule_capacity`, never
+call it on a full label, and never override the authoritative total or a
+`COMPLIANT_NO_ANOMALY_DETECTED` verdict with mental arithmetic; if the tool returns
+`INSUFFICIENT_DATA`, pass `serving_size_capsules` or include the serving-size line, or conclude that
+the evidence is insufficient.
 
 ## Resources
 

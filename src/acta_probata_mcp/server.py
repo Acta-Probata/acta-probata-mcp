@@ -42,11 +42,11 @@ INSTRUCTIONS = (
 
 def build_server():
     try:  # mcp >= 2 accepts a version argument on the server object
-        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version="1.1.3")
+        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version=__version__)
     except TypeError:  # mcp 1.x
         server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS)
 
-    @server.tool(annotations=READ_ONLY, description="Compare the labelled elemental mass with the stoichiometric ceiling of a named mineral salt (AP-M03, AP-M08). Di-magnesium malate is accepted up to 23% magnesium.")
+    @server.tool(annotations=READ_ONLY, description="Compare the labelled elemental mass with the stoichiometric ceiling of a named mineral salt (AP-M03, AP-M08). Read verdict_class: WARN is a proven arithmetic anomaly; a rounded value inside 15% is PASS with an advisory note; an ambiguous generic salt name (e.g. magnesium malate) whose ratio matches another commercial form returns INSUFFICIENT_DATA with human_review_required. Di-magnesium malate is accepted up to 23% magnesium.")
     def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float) -> dict:
         return T.check_stoichiometry(salt_type, compound_mg, elemental_mg)
 
@@ -54,7 +54,7 @@ def build_server():
     def check_proprietary_blend(total_blend_mg: float, ingredient_count: int, target_rank: int | None = None) -> dict:
         return T.check_proprietary_blend(total_blend_mg, ingredient_count, target_rank)
 
-    @server.tool(annotations=READ_ONLY, description="Compare the counted powder mass per capsule with the physical fill window volume x bulk density (AP-M02). Applies to hard capsules only.")
+    @server.tool(annotations=READ_ONLY, description="LOW-LEVEL CALCULATOR ONLY when you already have a single verified numeric mass and NO multi-line label text. Do NOT use on full supplement labels (dry-herb equivalents and salt/elemental lines will be double-counted); call parse_and_audit_label_text instead. Compares the counted powder mass per capsule with the physical fill window volume x bulk density (AP-M02); hard capsules only; a mass below the floor is a legal light fill (PASS), above the window is WARN.")
     def check_capsule_capacity(
         total_active_mg: float,
         capsule_count: int,
@@ -92,9 +92,14 @@ def build_server():
     def verify_opencoa_document(document: dict) -> dict:
         return T.verify_opencoa_document(document)
 
-    @server.tool(annotations=READ_ONLY, description="Parse a supplement label written as free text and audit it: proprietary blend bounds (AP-M01), counted mass per capsule against the fill window (AP-M02), salt versus elemental mass (AP-M03, AP-M08), standardised extract percentages. Dry-herb equivalence statements and IU are not powder mass.")
-    def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", density_profile: str = "standard") -> dict:
-        return T.parse_and_audit_label_text(label_text, capsule_size, density_profile)
+    @server.tool(annotations=READ_ONLY, description="PRIMARY ENTRY POINT for any supplement label text. Always call this FIRST with the verbatim label text (and serving_size_capsules if known). Handles capsule fill (AP-M02), mineral stoichiometry (AP-M03/AP-M08), proprietary blends (AP-M01), and standardization in one deterministic call. Do NOT call check_capsule_capacity separately when auditing a printed label, and NEVER override authoritative_total_mg_per_capsule with mental arithmetic. Returns status, verdict_class, authoritative_total_mg_per_capsule, advisory_notes and concise sub-checks (capsule_fill, stoichiometry, proprietary_blend, counted_lines, excluded_lines). A label with no serving-size line and no serving_size_capsules returns INSUFFICIENT_DATA with a one-line remediation.")
+    def parse_and_audit_label_text(
+        label_text: str,
+        capsule_size: str = "00",
+        density_profile: str = "standard",
+        serving_size_capsules: int | None = None,
+    ) -> dict:
+        return T.parse_and_audit_label_text(label_text, capsule_size, density_profile, serving_size_capsules)
 
     @server.resource(_resources.TAXONOMY_URI, name="ap-m-taxonomy", description="The 42 published AP-M specifications with canonical URLs.", mime_type="application/json")
     def taxonomy() -> str:
@@ -121,7 +126,7 @@ def main(argv: list | None = None) -> int:
     if args.catalogue:
         catalogue = {
             "name": "acta-probata-mcp",
-            "version": "1.1.2",
+            "version": __version__,
             "tools": sorted(T.TOOLS),
             "resources": [_resources.TAXONOMY_URI, _resources.OPENCOA_URI],
             "specifications": sorted(SPEC_URL),
