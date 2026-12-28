@@ -565,10 +565,12 @@ def check_eu_regulatory_status(
     daily_dose_mg: float | None = None,
     population: str = "adult",
     supply_chain_authorized: bool | None = None,
+    reference_date: str | None = None,
 ) -> dict:
     """Return the Union status of an ingredient: novel food ceiling, data protection, Annex III, vigilance."""
     name = str(ingredient_name or "").strip().lower()
     pop = str(population or "adult").strip().lower()
+    reference = _eu_reference_date(reference_date)
     calculations: dict[str, Any] = {"ingredient": ingredient_name, "daily_dose_mg": daily_dose_mg, "population": pop, "supply_chain_authorized": supply_chain_authorized}
     limitations = [
         "The ceiling applies to the population named in the Union list; a food supplement sold in the Union must also satisfy the general food law.",
@@ -588,6 +590,8 @@ def check_eu_regulatory_status(
                     "market until 29 December 2027."
                 ),
                 "transitional_stock_until": "2027-12-29",
+                "reference_date": reference,
+                "transitional_stock_expired": reference > "2027-12-29",
             }
         )
         return _result(
@@ -1020,9 +1024,15 @@ TOOLS = {
 # ---------------------------------------------------------------------------
 
 _LABEL_MASS = re.compile(r"(?<!\d)(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?!\w)", re.IGNORECASE)
+_SERVING_ADJECTIVES = (
+    r"white|clear|uncoated|coated|film-coated|film\s+coated|enteric|enteric-coated|enteric\s+coated|"
+    r"delayed-release|timed-release|vegetarian|vegan|veggie|veg|plant|plant-based|gelatin|gelatine|soft|hard|"
+    r"mini|small|easy-to-swallow|liquid|chewable|effervescent|hpmc|hypromellose|"
+    r"gastro-r[ée]sistantes?|v[ée]g[ée]tales?|pellicul[ée]s?|magensaftresistente?|pflanzliche?|weich|hart"
+)
 _LABEL_SERVING = re.compile(
     r"(?:serving\s*size|portion\s*journali[eè]re|verzehrempfehlung)\s*:?\s*(?P<count>\d{1,3})\s*(?:\([^)]*\)\s*)?"
-    r"(?:(?:vegetarian|plant|veggie|veg|hpmc|gelatin|hypromellose|soft)\s+)?"
+    r"(?:(?:" + _SERVING_ADJECTIVES + r")\s+){0,2}"
     r"(?P<form>capsules?|softgels?|tablets?|caplets?|gumm(?:yies|ies|y)|scoops?|grams?|veg(?:gie)?\s*caps?|vcaps?|g[ée]lules?|kapseln?|tabletten?|weichkapseln?|fruchtgummis?|gommes?|comprim[ée]s?|millilit(?:er|re)s?|ml|tbsp|tablespoons?|teaspoons?|tsp|cups?|tea\s*bags?|bags?|sachets?|packets?|sticks?|drops?|droppers?|pipettes?)",
     re.IGNORECASE,
 )
@@ -1294,7 +1304,24 @@ def _enforce_payload_budget(payload: dict, max_chars: int = 1880) -> dict:
     return payload
 
 
-_EU_REFERENCE_DATE = "2026-12-28"
+def _eu_reference_date(reference_date: str | None = None) -> str:
+    """Regulatory reference date: the system date by default.
+
+    A fixed date is only ever passed by tests and reproducible benchmark runs. Production reads
+    the clock so that a milestone such as 2027-01-01 (MOAH) or 2027-01-04 (beta-NMN) takes
+    effect on its day without a code change.
+    """
+    if reference_date:
+        return str(reference_date)
+    import datetime as _dt
+
+    return _dt.date.today().isoformat()
+
+
+def _moah_limit_for(reference: str, caps: Mapping[str, Any]) -> float | None:
+    """MOAH maximum level in force at the reference date, or None before the first milestone."""
+    applicable = [float(value) for date, value in sorted(caps.items()) if str(date) <= reference]
+    return applicable[-1] if applicable else None
 _EU_SCREEN_CACHE: dict | None = None
 _EU_ALIASES = {
     "beta_nmn": ("beta-nmn", "beta nmn", "nicotinamide mononucleotide", "nmn"),
@@ -1338,11 +1365,12 @@ def _egcg_mass(row: dict) -> float | None:
     return None
 
 
-def _eu_regulatory_screen(rows: list[dict], capsules) -> list[dict]:
+def _eu_regulatory_screen(rows: list[dict], capsules, reference_date: str | None = None) -> list[dict]:
     """Compact EU screening of the declared rows: Annex III, novel foods, Union-list absence.
 
     Status PROBABLE elevates the verdict class; INFO is recorded and never degrades a PASS.
     """
+    reference = _eu_reference_date(reference_date)
     table = _eu_screen_table()
     entries = table.get("novel_food_entries_v2") or []
     flags: list[dict] = []
@@ -1362,6 +1390,8 @@ def _eu_regulatory_screen(rows: list[dict], capsules) -> list[dict]:
         dose = max(token["mg"] for token in masses)
         if any(word in low for word in ("monacolin", "red yeast", "rote reis", "rote-reis", "levure de riz", "riz rouge")):
             add("annex_iii_part_a_monacolins", "PROBABLE", "red_yeast_rice_monacolins")
+            if reference > "2027-12-29":
+                add("monacolin_transitional_stock_expired", "PROBABLE", "red_yeast_rice_monacolins")
         if "egcg" in low or "catech" in low or "cat\u00e9ch" in low:
             egcg = _egcg_mass(row)
             if egcg is not None:
@@ -1381,7 +1411,7 @@ def _eu_regulatory_screen(rows: list[dict], capsules) -> list[dict]:
             elif status == "authorized_novel_food":
                 if ceiling and dose > ceiling:
                     add("novel_food_ceiling_exceeded", "PROBABLE", identity)
-                elif entry.get("effective") and str(entry["effective"]) > _EU_REFERENCE_DATE:
+                elif entry.get("effective") and str(entry["effective"]) > reference:
                     add("authorized_novel_food_not_yet_applicable", "PROBABLE", identity)
                 else:
                     add("authorized_novel_food_within_ceiling", "INFO", identity)
@@ -1395,6 +1425,7 @@ def parse_and_audit_label_text(
     capsule_size: str = "00",
     density_profile: str = "standard",
     serving_size_capsules: int | None = None,
+    reference_date: str | None = None,
 ) -> dict:
     """PRIMARY ENTRY POINT for any supplement label text. Always call this FIRST with the verbatim
     label text (and serving_size_capsules if known). Handles capsule fill (AP-M02), mineral
@@ -1623,7 +1654,7 @@ def parse_and_audit_label_text(
     ocr_corrupted = bool(re.search(r"\b(?:5OO|2OO|lOO|I00|mcq|rn9|m9)\b|\b\d+[OlI]\b", text))
     serving_range = bool(_SERVING_RANGE.search(text))
     insufficient = truncated or no_usable_line or ocr_corrupted or serving_range
-    eu_flags = _eu_regulatory_screen(rows, capsules)
+    eu_flags = _eu_regulatory_screen(rows, capsules, reference_date)
 
     capsule = None
     authoritative_total = round(counted_mg / capsules, 3) if (capsules and not insufficient) else None
@@ -1922,7 +1953,11 @@ def _coa_sci(match) -> float:
     return mantissa * (10 ** int(exponent))
 
 
-def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None) -> dict:
+def parse_and_audit_coa_text(
+    coa_text: str,
+    daily_serving_g: float | None = None,
+    reference_date: str | None = None,
+) -> dict:
     """Audit a certificate of analysis (COA) text: units, censored results, metals, MOAH, by-input, methods.
 
     Three strict heavy-metal verdicts: COMPLIANCE_VERIFIABLE, UNVERIFIABLE_LOQ_TOO_HIGH (a censored
@@ -1935,6 +1970,7 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
             ["An empty certificate carries no measurement."], ["Pass the verbatim certificate text."],
             verdict_class="INSUFFICIENT_DATA",
         )
+    reference = _eu_reference_date(reference_date)
     markers = _core.parser_rules().get("coa_markers") or {}
     metal_aliases = markers.get("metals") or {}
     metal_patterns = [
@@ -2028,10 +2064,13 @@ def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None
         if moah_re.search(low):
             value_match = _COA_VALUE.search(line)
             stated = _COA_MOAH_LIMIT.search(line)
-            legal = float(moah_caps.get("2027-01-01", 10.0))
+            legal = _moah_limit_for(reference, moah_caps)
             stated_value = _coa_number(stated.group("value")) if stated else None
             value_mg = _coa_number(value_match.group("value")) * _coa_unit_factor(value_match.group("unit")) if value_match else None
-            if stated_value is not None and abs(stated_value - legal) > 0.05:
+            if legal is None:
+                # the maximum level is not yet in force at the reference date
+                checks.append({"rule": "moah_limit_not_yet_applicable", "status": "INFO"})
+            elif stated_value is not None and abs(stated_value - legal) > 0.05:
                 proven = True
                 checks.append({"rule": "moah_limit_misstated", "status": "CRITICAL"})
             elif value_mg is not None and value_mg > legal:

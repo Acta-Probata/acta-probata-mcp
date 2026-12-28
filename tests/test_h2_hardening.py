@@ -130,8 +130,13 @@ def test_fifty_dirty_vectors_are_identical_in_python_and_js():
 
 
 def test_coa_generalisation_classes_cover_multilingual_and_full_names():
-    moah_full = T.parse_and_audit_coa_text("Certificate of analysis\nMineral oil aromatic hydrocarbons C10-C50: 15,0 mg/kg")
+    moah_text = "Certificate of analysis\nMineral oil aromatic hydrocarbons C10-C50: 15,0 mg/kg"
+    moah_full = T.parse_and_audit_coa_text(moah_text, reference_date="2027-01-01")
     assert moah_full["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
+    moah_before = T.parse_and_audit_coa_text(moah_text, reference_date="2026-12-28")
+    assert moah_before["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
+    assert "moah_limit_not_yet_applicable" in [c["rule"] for c in moah_before["calculations"]["checks"]]
+    assert moah_before["verdict_class"] != moah_full["verdict_class"]
     mosh_only = T.parse_and_audit_coa_text("Certificate of analysis\nMOSH C10-C50 30 mg/kg")
     assert mosh_only["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
     for label, metal in (
@@ -158,6 +163,50 @@ def test_serving_vocabulary_covers_real_units():
     ):
         res = T.parse_and_audit_label_text(text)
         assert res["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED", text
+
+
+def test_regulatory_clock_is_dynamic_and_never_frozen():
+    import datetime as _dt
+
+    assert not hasattr(T, "_EU_REFERENCE_DATE")
+    assert T._eu_reference_date() == _dt.date.today().isoformat()
+    assert T._eu_reference_date("2027-01-04") == "2027-01-04"
+    assert T._moah_limit_for("2026-12-31", {"2027-01-01": 10.0, "2030-01-01": 5.0}) is None
+    assert T._moah_limit_for("2027-01-01", {"2027-01-01": 10.0, "2030-01-01": 5.0}) == 10.0
+    assert T._moah_limit_for("2030-01-01", {"2027-01-01": 10.0, "2030-01-01": 5.0}) == 5.0
+
+
+def test_beta_nmn_milestone_on_four_january_2027():
+    label = "Serving size: 1 capsule\nBeta-nicotinamide mononucleotide 250 mg"
+    before = T.parse_and_audit_label_text(label, reference_date="2026-12-28")
+    after = T.parse_and_audit_label_text(label, reference_date="2027-01-04")
+    codes_before = [flag["code"] for flag in before["calculations"].get("eu_regulatory_flags", [])]
+    codes_after = [flag["code"] for flag in after["calculations"].get("eu_regulatory_flags", [])]
+    assert "authorized_novel_food_not_yet_applicable" in codes_before
+    assert "authorized_novel_food_within_ceiling" in codes_after
+    assert "authorized_novel_food_not_yet_applicable" not in codes_after
+    assert before["verdict_class"] != after["verdict_class"]
+
+
+def test_monacolin_transitional_period_closes_on_29_december_2027():
+    during = T.check_eu_regulatory_status("monacolins from red yeast rice", 5, reference_date="2027-01-01")
+    after = T.check_eu_regulatory_status("monacolins from red yeast rice", 5, reference_date="2027-12-30")
+    assert during["calculations"]["transitional_stock_expired"] is False
+    assert after["calculations"]["transitional_stock_expired"] is True
+    assert during["calculations"]["transitional_stock_until"] == "2027-12-29"
+
+
+def test_serving_size_adjectives_are_tolerated():
+    for text, count in (
+        ("Serving Size: 1 White Caplets\nZinc 5 mg", 1),
+        ("Serving Size: 2 Enteric-Coated Tablets\nZinc 10 mg", 2),
+        ("Serving Size: 1 Film Coated Caplet\nZinc 5 mg", 1),
+        ("Serving Size: 1 Gastro-Résistante Gélule\nZinc 5 mg", 1),
+        ("Serving Size: 1 Magensaftresistente Tablette\nZinc 5 mg", 1),
+    ):
+        res = T.parse_and_audit_label_text(text)
+        assert res["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED", text
+        assert res["calculations"]["capsules_per_serving"] == count, text
 
 
 def test_redos_is_bounded_on_twenty_kilobyte_adversarial_strings():
@@ -204,14 +253,15 @@ def test_by_input_has_three_strict_levels():
 
 
 def test_moah_maximum_level_is_ten_mg_kg_and_a_misstated_limit_is_proven():
-    honest = T.parse_and_audit_coa_text("Certificate of analysis\nMOAH: 0.8 mg/kg (limit 10.0 mg/kg)")
+    honest = T.parse_and_audit_coa_text("Certificate of analysis\nMOAH: 0.8 mg/kg (limit 10.0 mg/kg)", reference_date="2027-01-01")
     assert honest["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
     misstated = T.parse_and_audit_coa_text(
-        "Certificate of analysis\nMOAH: 0.8 mg/kg (EU) 2026/2695 limit 0.5 mg/kg for food supplement"
+        "Certificate of analysis\nMOAH: 0.8 mg/kg (EU) 2026/2695 limit 0.5 mg/kg for food supplement",
+        reference_date="2027-01-01",
     )
     assert misstated["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
     assert any(c["rule"] == "moah_limit_misstated" for c in misstated["calculations"]["checks"])
-    above = T.parse_and_audit_coa_text("Certificate of analysis\nMOAH 12.0 mg/kg")
+    above = T.parse_and_audit_coa_text("Certificate of analysis\nMOAH 12.0 mg/kg", reference_date="2027-01-01")
     assert above["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
 
 
@@ -267,12 +317,11 @@ def test_health_claim_register_is_lazy_loaded():
 
 
 def test_beta_nmn_date_guard_uses_an_explicit_reference_date():
-    assert T._EU_REFERENCE_DATE == "2026-12-28"
-    result = T.parse_and_audit_label_text("Serving Size: 1 Capsule\nBeta-NMN 300 mg")
+    result = T.parse_and_audit_label_text("Serving Size: 1 Capsule\nBeta-NMN 300 mg", reference_date="2026-12-28")
     flags = result["calculations"].get("eu_regulatory_flags") or []
     assert any(flag["code"] == "authorized_novel_food_not_yet_applicable" for flag in flags)
     assert result["verdict_class"] == "PROBABLE_ANOMALY"
     data = json.loads((Path(core.__file__).with_name("data") / "core" / "eu_annex_iii_and_novel_food_v2.json").read_text(encoding="utf-8"))
     entry = next(e for e in data["novel_food_entries_v2"] if e["id"] == "beta_nmn")
     assert entry["effective"] == "2027-01-04"
-    assert T._EU_REFERENCE_DATE < entry["effective"]
+    assert T._eu_reference_date("2026-12-28") < entry["effective"]

@@ -118,8 +118,10 @@ parser bound stays under 25 ms on 20 kB adversarial strings (measured max 13.8 m
 - Round 2 after class-level generalisation (`n = 100`, single blind run, sealed SHA-256 `3875b253…`):
   S1 48/50 (96 %) Python and 49/50 (98 %) JS, S2 20/20 (100 %), S3 14/14 (100 %), S4 16/16 (100 %),
   0 crashes, 0 verdict divergences between the Python and JavaScript engines.
-- Known limits targeted for 2.1.1: four sub-field divergences between the engines on abstained labels or a
-  French two-column header, and serving-size adjectives before the form (`1 White Caplets`).
+- Version 2.1.1 replaces the frozen regulatory clock with the system date (MOAH applies from 2027-01-01,
+  beta-NMN from 2027-01-04, the monacolin transitional period ends 2027-12-29), accepts up to two serving-size
+  adjectives before the form (`1 White Caplets`), and aligns the Python and JavaScript engines on abstained
+  labels and on an explicit `Serving size:` line. The archived H2-R2 blind scores stay those of 2.1.0.
 
 ## Resources
 
