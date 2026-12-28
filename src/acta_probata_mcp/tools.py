@@ -1756,3 +1756,305 @@ def parse_and_audit_label_text(
 
 
 TOOLS["parse_and_audit_label_text"] = parse_and_audit_label_text
+
+# ---------------------------------------------------------------------------
+# 9 · EU register of rejected health claims (Regulation (EC) No 1924/2006)
+# ---------------------------------------------------------------------------
+
+
+def _trim_list_to_budget(payload: dict, key: str, max_chars: int = 1860) -> dict:
+    import json as _json
+
+    while isinstance(payload.get(key), list) and len(payload[key]) > 1 and len(_json.dumps(payload, ensure_ascii=False)) >= max_chars:
+        payload[f"{key}_count"] = len(payload[key])
+        payload[key] = payload[key][:-1]
+        payload[f"{key}_truncated"] = True
+    return payload
+
+
+def check_eu_health_claim(query: str, max_results: int = 8) -> dict:
+    """Search the EU register of rejected health claims (2 067 entries from Regulation (EC) No 1924/2006).
+
+    The 1.6 MB table is read through the lru_cached core loader on the first call only: importing this
+    module never touches the file. A match is a compliance risk (the wording exists in the rejection
+    register), never a prohibition by itself, and the absence of a match is never an authorisation.
+    """
+    table = _core.rejected_claims()
+    claims = table.get("claims") or []
+    text = str(query or "").strip()
+    tokens = [token for token in re.split(r"[^0-9a-zA-Z\u00c0-\u024f]+", text.lower()) if len(token) >= 2]
+    matches: list[dict] = []
+    if tokens:
+        for claim in claims:
+            haystack = " ".join(
+                str(claim.get(key, "")) for key in ("nutrient_substance", "claim_text", "claim_id", "reason")
+            ).lower()
+            if all(token in haystack for token in tokens):
+                matches.append(claim)
+    total = len(matches)
+    try:
+        limit = max(1, min(int(max_results), 8))
+    except (TypeError, ValueError):
+        limit = 8
+    rows = [
+        {
+            "claim_id": claim.get("claim_id"),
+            "nutrient_substance": str(claim.get("nutrient_substance") or "")[:48],
+            "claim_text": str(claim.get("claim_text") or "")[:90],
+            "efsa_opinion_ref": str(claim.get("efsa_opinion_ref") or "")[:64],
+            "regulation_ref": claim.get("regulation_ref"),
+            "reason": claim.get("reason"),
+        }
+        for claim in matches[:limit]
+    ]
+    payload = _result(
+        "WARN" if total else "INFO",
+        ["AP-M18"],
+        {"register_size": len(claims), "matches": total, "query": text[:80]},
+        ["Register of rejected health claims under Regulation (EC) No 1924/2006 (2 067 entries)."],
+        ["Offline snapshot of the Commission rejection register; the live register prevails."],
+        verdict_class="PROBABLE_ANOMALY" if total else "COMPLIANT_NO_ANOMALY_DETECTED",
+        advisory_notes=[
+            "A matching entry is a rejected health claim wording, not a product prohibition; the absence of a "
+            "match is NOT an authorisation."
+        ],
+        total_rejections=total,
+        claims=rows,
+    )
+    return _enforce_payload_budget(_trim_list_to_budget(payload, "claims", 1860), max_chars=1860)
+
+
+# ---------------------------------------------------------------------------
+# 10 · Free-text certificate of analysis parser (AP-M04, AP-M05, AP-M12, AP-M13, AP-M17)
+# ---------------------------------------------------------------------------
+
+_COA_UNIT_TO_MG_KG = {
+    "mg/kg": 1.0, "ppm": 1.0, "µg/g": 1.0, "μg/g": 1.0, "ug/g": 1.0,
+    "µg/kg": 0.001, "μg/kg": 0.001, "ug/kg": 0.001, "ppb": 0.001, "ng/g": 0.001,
+}
+_COA_VALUE = re.compile(
+    r"(?<!\d)(?P<value>\d{1,7}(?:[.,]\d{1,6})?)\s*"
+    r"(?P<unit>mg\s*/\s*kg|ppm|µg\s*/\s*kg|μg\s*/\s*kg|ug\s*/\s*kg|ppb|ng\s*/\s*g|µg\s*/\s*g|μg\s*/\s*g|ug\s*/\s*g)",
+    re.IGNORECASE,
+)
+_COA_LOQ = re.compile(
+    r"(?:LOQ|LOD|RL|reporting limit|quantification|below reporting limit)[^0-9]{0,20}"
+    r"(?P<value>\d{1,7}(?:[.,]\d{1,6})?)\s*(?P<unit>mg\s*/\s*kg|ppm|µg\s*/\s*g|μg\s*/\s*g|ug\s*/\s*g)",
+    re.IGNORECASE,
+)
+_COA_CENSORED = re.compile(r"(?<![0-9])<\s*\d|\bND\b|\bBRL\b|<\s*RL\b|<\s*LOQ\b|not detected|below reporting limit|below the reporting limit", re.IGNORECASE)
+_COA_METALS = (
+    ("lead", re.compile(r"\b(?:lead|pb)\b", re.IGNORECASE)),
+    ("cadmium", re.compile(r"\b(?:cadmium|cd)\b", re.IGNORECASE)),
+    ("arsenic", re.compile(r"\b(?:arsenic|as)\b", re.IGNORECASE)),
+    ("mercury", re.compile(r"\b(?:mercury|hg)\b", re.IGNORECASE)),
+)
+_COA_MADL = re.compile(
+    r"(?:prop\s*65|madl)[^\n]{0,40}?\b(?P<metal>lead|cadmium|arsenic|mercury|pb|cd|as|hg)\b[^\n]{0,12}?"
+    r"(?P<value>\d{1,6}(?:[.,]\d{1,3})?)\s*(?:µg|μg|ug)\s*/\s*day",
+    re.IGNORECASE,
+)
+_COA_MOAH_LIMIT = re.compile(r"limit\s*(?:of\s*)?(?P<value>\d{1,4}(?:[.,]\d{1,2})?)\s*mg\s*/\s*kg", re.IGNORECASE)
+_COA_BY_INPUT = re.compile(r"by[\s-]+input|confirmed by input|formulated|theoretical", re.IGNORECASE)
+_COA_SMALL_MOLECULE = re.compile(
+    r"nmn|nicotinamide|riboside|vitamin|\bb\s*12\b|\bb\s*6\b|folate|coenzyme|\bq10\b|\bpqq\b|zinc|magnesium|selen|"
+    r"\biron\b|calcium|copper|manganese|chromium|iodine|biotin|thiamin|riboflavin|niacin|pantothenic|cobalamin|"
+    r"ascorbic|ergothioneine|spermidine|citicoline|melatonin|tryptophan|theanine",
+    re.IGNORECASE,
+)
+_COA_CONTAMINANT = re.compile(r"lead|cadmium|arsenic|mercury|\bmetal|contaminant|\bmoah\b|\bmosh\b|\bpah\b|pesticide|dioxin", re.IGNORECASE)
+_COA_METHOD = re.compile(r"\bhplc\b|\buhplc\b|\buplc\b|lc-ms|gc-ms|icp-ms|icp-oes|\bnmr\b|\belisa\b|aoac|ph\.\s*eur", re.IGNORECASE)
+_COA_SERVING = re.compile(r"daily serving\s*(?P<value>\d{1,5}(?:[.,]\d{1,2})?)\s*g\b", re.IGNORECASE)
+_COA_SCI = re.compile(r"(?P<mantissa>\d+(?:[.,]\d+)?)\s*(?:e\s*\+?\s*(?P<exp>\d{1,3})|[x×]\s*10\^\s*(?P<exp2>\d{1,3})|10\^\s*(?P<exp3>\d{1,3}))", re.IGNORECASE)
+_COA_SPEC = re.compile(r"specification\s*<\s*(?P<mantissa>\d+(?:[.,]\d+)?)\s*(?:e\s*\+?\s*(?P<exp>\d{1,3})|10\^\s*(?P<exp2>\d{1,3}))?", re.IGNORECASE)
+_COA_FACTOR = {unit.replace(" ", "").lower(): factor for unit, factor in _COA_UNIT_TO_MG_KG.items()}
+
+
+def _coa_unit_factor(unit: str) -> float:
+    return _COA_FACTOR.get(str(unit).replace(" ", "").lower(), 1.0)
+
+
+def _coa_number(text: str) -> float:
+    return float(str(text).replace(",", "."))
+
+
+def _coa_sci(match) -> float:
+    mantissa = _coa_number(match.group("mantissa"))
+    groups = match.groupdict()
+    exponent = groups.get("exp") or groups.get("exp2") or groups.get("exp3") or 0
+    return mantissa * (10 ** int(exponent))
+
+
+def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None) -> dict:
+    """Audit a certificate of analysis (COA) text: units, censored results, metals, MOAH, by-input, methods.
+
+    Three strict heavy-metal verdicts: COMPLIANCE_VERIFIABLE, UNVERIFIABLE_LOQ_TOO_HIGH (a censored
+    result whose LOQ exceeds 0.10 mg/kg cannot prove compliance) and EXCEEDS_THRESHOLD.
+    """
+    text = str(coa_text or "")
+    if not text.strip():
+        return _result(
+            "INVALID", ["AP-M04"], {"validation_errors": [{"code": "EMPTY_COA", "message": "No certificate text was provided."}]},
+            ["An empty certificate carries no measurement."], ["Pass the verbatim certificate text."],
+            verdict_class="INSUFFICIENT_DATA",
+        )
+    markers = _core.parser_rules().get("coa_markers") or {}
+    _ = markers  # markers are the shared vocabulary; the regexes below implement them
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    low_text = text.lower()
+    checks: list[dict] = []
+    proven = False
+    insufficient = False
+    warns = 0
+    heavy_metal_verdicts: dict[str, str] = {}
+    loq_verifiable = True
+    loq_unverifiable: list[str] = []
+
+    serving = daily_serving_g if isinstance(daily_serving_g, (int, float)) and daily_serving_g > 0 else None
+    if serving is None:
+        match = _COA_SERVING.search(text)
+        if match:
+            serving = _coa_number(match.group("value"))
+    madl: dict[str, float] = {}
+    for match in _COA_MADL.finditer(text):
+        metal = match.group("metal").lower()
+        metal = {"pb": "lead", "cd": "cadmium", "as": "arsenic", "hg": "mercury"}.get(metal, metal)
+        madl[metal] = _coa_number(match.group("value"))
+
+    scope = "raw_material" if re.search(r"\braw material\b", low_text) else "finished_product"
+    if scope == "raw_material" and re.search(r"not tested|before dilution|not the finished|finished product not", low_text):
+        insufficient = True
+        checks.append({"rule": "raw_material_not_finished_product", "status": "INSUFFICIENT_DATA"})
+
+    for line in lines:
+        low = line.lower()
+        if _COA_BY_INPUT.search(low):
+            if _COA_CONTAMINANT.search(low):
+                proven = True
+                checks.append({"rule": "by_input_on_contaminant", "status": "CRITICAL"})
+            else:
+                percent = re.search(r"(?<![0-9])(\d{1,3}(?:[.,]\d{1,2})?)\s*%", low)
+                carrier = "on carrier" in low or (percent is not None and _coa_number(percent.group(1)) <= 1.0)
+                if _COA_SMALL_MOLECULE.search(low) and not carrier and not _COA_METHOD.search(text):
+                    warns += 1
+                    checks.append({"rule": "by_input_on_assayable_molecule", "status": "WARN"})
+                else:
+                    checks.append({"rule": "by_input_declared", "status": "INFO"})
+        if ("nmn" in low or "\u03b2-nmn" in low) and re.search(r"uv[\s/-]?vis|spectrophotometric", low) and not re.search(r"\bhplc\b|lc-ms|uhplc", low, re.IGNORECASE):
+            warns += 1
+            checks.append({"rule": "uv_vis_only_on_beta_nmn", "status": "WARN"})
+        if "995.16" in low and re.search(r"mushroom|fung|champignon|pilz|yeast|\u03b2-glucan", low):
+            checks.append({"rule": "aoac_995_16_scope_note", "status": "INFO"})
+        if re.search(r"ph\.\s*eur|5\.1\.4", low):
+            checks.append({"rule": "ph_eur_5_1_4_pharmacopoeia_reference", "status": "INFO"})
+        if re.search(r"cfu\s*/\s*g|ufc\s*/\s*g|kbe\s*/\s*g", low):
+            counts = [_coa_sci(match) for match in _COA_SCI.finditer(low)]
+            spec = _COA_SPEC.search(low)
+            if counts and spec:
+                limit = _coa_sci(spec) if spec.group("exp") or spec.group("exp2") else _coa_number(spec.group("mantissa"))
+                if max(counts) > limit:
+                    proven = True
+                    checks.append({"rule": "microbiology_count_above_specification", "status": "CRITICAL"})
+        if "moah" in low:
+            value_match = _COA_VALUE.search(line)
+            stated = _COA_MOAH_LIMIT.search(line)
+            legal = MOAH_CAPS.get("2027-01-01", 10.0)
+            stated_value = _coa_number(stated.group("value")) if stated else None
+            value_mg = _coa_number(value_match.group("value")) * _coa_unit_factor(value_match.group("unit")) if value_match else None
+            if stated_value is not None and abs(stated_value - legal) > 0.05:
+                proven = True
+                checks.append({"rule": "moah_limit_misstated", "status": "CRITICAL"})
+            elif value_mg is not None and value_mg > legal:
+                proven = True
+                checks.append({"rule": "moah_above_maximum_level", "status": "CRITICAL"})
+            else:
+                checks.append({"rule": "moah_within_maximum_level", "status": "PASS"})
+        for metal, pattern in _COA_METALS:
+            if metal in heavy_metal_verdicts or not pattern.search(low):
+                continue
+            if "prop 65" in low or "madl" in low:
+                continue
+            value_match = _COA_VALUE.search(line)
+            loq_match = _COA_LOQ.search(line)
+            censored = bool(_COA_CENSORED.search(line))
+            concentration = _coa_number(value_match.group("value")) * _coa_unit_factor(value_match.group("unit")) if value_match else None
+            loq = _coa_number(loq_match.group("value")) * _coa_unit_factor(loq_match.group("unit")) if loq_match else None
+            if censored:
+                # a censored result ("<0.05 mg/kg") states its own reporting limit when no LOQ is printed
+                if loq is None and concentration is not None:
+                    loq = concentration
+                if loq is None or loq > 0.10:
+                    heavy_metal_verdicts[metal] = "UNVERIFIABLE_LOQ_TOO_HIGH"
+                    loq_verifiable = False
+                    loq_unverifiable.append(metal)
+                    insufficient = True
+                else:
+                    heavy_metal_verdicts[metal] = "COMPLIANCE_VERIFIABLE"
+            elif concentration is not None:
+                limit = EU_CONCENTRATION_CAPS_MG_KG.get(metal)
+                if limit is not None and concentration > limit:
+                    heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
+                    proven = True
+                else:
+                    heavy_metal_verdicts[metal] = "COMPLIANCE_VERIFIABLE"
+                if serving:
+                    exposure = concentration * serving
+                    madl_value = madl.get(metal)
+                    if madl_value is not None and exposure > madl_value:
+                        heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
+                        proven = True
+                        checks.append({"rule": "prop65_madl_exceeded", "status": "CRITICAL"})
+                    usp = EXPOSURE_UG_PER_DAY.get(f"usp_{metal}")
+                    if usp is not None and exposure > usp:
+                        heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
+                        proven = True
+
+    if not re.search(r"17025|ilac", text, re.IGNORECASE):
+        checks.append({"rule": "iso_17025_scope_not_stated", "status": "INFO"})
+
+    if proven:
+        verdict_class, status = "PROVEN_ARITHMETIC_ANOMALY", "WARN"
+    elif insufficient:
+        verdict_class, status = "INSUFFICIENT_DATA", "INSUFFICIENT_DATA"
+    elif warns:
+        verdict_class, status = "PROBABLE_ANOMALY", "WARN"
+    else:
+        verdict_class, status = "COMPLIANT_NO_ANOMALY_DETECTED", "PASS"
+
+    seen_rules: set[str] = set()
+    compact_checks = []
+    for check in checks:
+        key = f"{check['rule']}:{check['status']}"
+        if key in seen_rules:
+            continue
+        seen_rules.add(key)
+        compact_checks.append({"rule": check["rule"], "status": check["status"]})
+
+    extra: dict[str, Any] = {}
+    if loq_unverifiable:
+        extra["loq_unverifiable_metals"] = loq_unverifiable
+    payload = _result(
+        status,
+        ["AP-M04", "AP-M05", "AP-M13"],
+        {"metals_checked": len(heavy_metal_verdicts), "rules_fired": len(compact_checks), "checks": compact_checks},
+        ["Certificate text read verbatim; heavy-metal verdicts follow (EU) 2023/915, California Prop 65, USP <2232> and the MOAH levels of (EU) 2026/2695."],
+        ["Reads the certificate text only: a stated result is a claim of the issuing laboratory, not a re-measurement."],
+        verdict_class=verdict_class,
+        advisory_notes=["Certificate results are laboratory claims; a censored result is not zero."],
+        coa_scope=scope,
+        loq_verifiable=loq_verifiable,
+        heavy_metal_verdicts=heavy_metal_verdicts,
+        daily_serving_g=serving,
+        **extra,
+    )
+    import json as _json
+
+    while len(payload["calculations"]["checks"]) > 1 and len(_json.dumps(payload, ensure_ascii=False)) >= 1860:
+        payload["calculations"]["checks"].pop()
+        payload["calculations"]["checks_truncated"] = True
+    return _enforce_payload_budget(payload, max_chars=1860)
+
+
+TOOLS["check_eu_health_claim"] = check_eu_health_claim
+TOOLS["parse_and_audit_coa_text"] = parse_and_audit_coa_text
+

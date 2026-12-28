@@ -15,6 +15,8 @@ EXPECTED_TOOLS = {
     "audit_micronutrient_stack",
     "parse_and_audit_label_text",
     "verify_opencoa_document",
+    "check_eu_health_claim",
+    "parse_and_audit_coa_text",
 }
 
 
@@ -65,6 +67,8 @@ def test_call_tool_returns_a_json_payload_for_each_tool():
         "audit_micronutrient_stack": {"items": [{"name": "Zinc", "dose": 30, "unit": "mg"}], "jurisdiction": "EU"},
         "verify_opencoa_document": {"document": {"schema_version": "1.0.0", "document_id": "d", "scope": "finished_product", "product": {}, "laboratory": {}, "assays": []}},
         "parse_and_audit_label_text": {"label_text": "Serving size: 1 capsule\nZinc 15 mg"},
+        "check_eu_health_claim": {"query": "isomaltulose"},
+        "parse_and_audit_coa_text": {"coa_text": "Certificate of analysis\nLead (Pb) 0.12 mg/kg (LOQ 0.10 mg/kg)", "daily_serving_g": 2},
     }
     assert set(calls) == EXPECTED_TOOLS
     for name, arguments in calls.items():

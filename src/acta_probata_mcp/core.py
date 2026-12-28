@@ -161,3 +161,7 @@ def annex_iii() -> dict:
 
 def rejected_claims() -> dict:
     return _read("eu_rejected_health_claims_v2.json")
+
+
+def parser_rules() -> dict:
+    return _read("parser_rules_v2.json")

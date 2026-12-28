@@ -17,14 +17,16 @@ from acta_probata_mcp.tools import (
 )
 
 
-def test_eight_tools_are_exported():
+def test_ten_tools_are_exported():
     assert sorted(TOOLS) == [
         "audit_micronutrient_stack",
         "check_capsule_capacity",
+        "check_eu_health_claim",
         "check_eu_regulatory_status",
         "check_heavy_metals_loq",
         "check_proprietary_blend",
         "check_stoichiometry",
+        "parse_and_audit_coa_text",
         "parse_and_audit_label_text",
         "verify_opencoa_document",
     ]

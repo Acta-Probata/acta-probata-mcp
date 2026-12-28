@@ -101,6 +101,14 @@ def build_server():
     ) -> dict:
         return T.parse_and_audit_label_text(label_text, capsule_size, density_profile, serving_size_capsules)
 
+    @server.tool(annotations=READ_ONLY, description="Search the EU register of rejected health claims (2 067 entries, Regulation (EC) No 1924/2006) for a wording or substance. Returns the total number of rejections, a compact list of matching entries (claim_id, nutrient_substance, claim_text, efsa_opinion_ref, regulation_ref, reason) and an explicit note: a rejection is not a prohibition, and the absence of a match is NOT an authorisation.")
+    def check_eu_health_claim(query: str, max_results: int = 8) -> dict:
+        return T.check_eu_health_claim(query, max_results)
+
+    @server.tool(annotations=READ_ONLY, description="Audit a certificate of analysis (COA) text: mass units (mg/kg = ppm = ug/g; ug/kg = ppb = ng/g), censored results (<, ND, BRL, <RL, <LOQ), heavy metals with three strict verdicts (COMPLIANCE_VERIFIABLE, UNVERIFIABLE_LOQ_TOO_HIGH, EXCEEDS_THRESHOLD) against (EU) 2023/915, California Prop 65 and USP <2232>, MOAH maximum levels of (EU) 2026/2695 (10.0 mg/kg from 2027-01-01, 5.0 mg/kg from 2030-01-01), the three-level By Input rule, UV-Vis on beta-NMN, ISO/IEC 17025 scope and Ph. Eur. 5.1.4 microbiology. Returns status, verdict_class, heavy_metal_verdicts and loq_verifiable.")
+    def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None) -> dict:
+        return T.parse_and_audit_coa_text(coa_text, daily_serving_g)
+
     @server.resource(_resources.TAXONOMY_URI, name="ap-m-taxonomy", description="The 42 published AP-M specifications with canonical URLs.", mime_type="application/json")
     def taxonomy() -> str:
         return _resources.taxonomy_resource()
