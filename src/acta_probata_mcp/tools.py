@@ -1017,7 +1017,7 @@ TOOLS = {
 # 8 · Free-text label parser (AP-M01, AP-M02, AP-M03, AP-M08)
 # ---------------------------------------------------------------------------
 
-_LABEL_MASS = re.compile(r"(?P<value>\d+(?:[.,]\d+)?)\s*(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?![a-z])", re.IGNORECASE)
+_LABEL_MASS = re.compile(r"(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?![a-z])", re.IGNORECASE)
 _LABEL_SERVING = re.compile(
     r"serving\s*size\s*:?\s*(?P<count>\d+)\s*(?:\([^)]*\)\s*)?"
     r"(?P<form>capsules?|softgels?|tablets?|caplets?|gummies|scoops?)",
@@ -1027,7 +1027,7 @@ _EQUIVALENCE = re.compile(r"equiv(?:alent)?\.?\s*(?:to)?", re.IGNORECASE)
 _ELEMENTAL_CUE = re.compile(r"providing|elemental|yielding|from\s+which", re.IGNORECASE)
 _EQUIVALENT_LINE = re.compile(r"\(\s*equiv|equiv(?:alent)?\.?\s+to\b", re.IGNORECASE)
 _MACRO_LINE = re.compile(r"^\s*(?:calories|energy)\b", re.IGNORECASE)
-_EXTRACT_PERCENT = re.compile(r"(?P<pct>\d{1,3}(?:[.,]\d+)?)\s*%", re.IGNORECASE)
+_EXTRACT_PERCENT = re.compile(r"(?P<pct>\d{1,3}(?:[.,]\d{1,3})?)\s{0,3}%", re.IGNORECASE)
 _BLEND_WORD = re.compile(r"proprietary|blend|matrix|complex", re.IGNORECASE)
 
 
@@ -1304,16 +1304,24 @@ def parse_and_audit_label_text(
         ap_codes = {"AP-M01", "AP-M02", "AP-M03"}
         human_review_required = True
     else:
+        capsule_na = None
         if capsules and ("capsule" in form or "caplet" in form or "tablet" in form or "gumm" in form or "scoop" in form or "softgel" in form):
             dosage_form = "softgel" if "softgel" in form else ("tablet" if ("tablet" in form or "caplet" in form or "gumm" in form) else ("powder" if "scoop" in form else "hard_capsule"))
-            capsule = check_capsule_capacity(round(counted_mg, 3), capsules, dosage_form, capsule_size, density_profile)
-            statuses.append(capsule["status"])
-            ap_codes.update(capsule["ap_codes"])
-            if capsule["status"] == "WARN":
-                verdict_flags.add(PROVEN_ARITHMETIC_ANOMALY)
-            elif capsule["status"] == "INFO":
-                verdict_flags.add(PROBABLE_ANOMALY)
-            findings.append({"rule": "capsule_fill", "status": capsule["status"], "detail": capsule["calculations"].get("reading", "")})
+            capsule = check_capsule_capacity(round(counted_mg, 3), capsules, dosage_form, capsule_size, density_profile) if dosage_form == "hard_capsule" else None
+            if capsule is None:
+                capsule_na = {"status": "NOT_APPLICABLE", "reason": f"dosage_form={dosage_form}", "dosage_form": dosage_form,
+                              "reading": f"Two-piece hard-capsule fill window does not apply to {dosage_form}."}
+            if capsule is None:
+                findings.append({"rule": "capsule_fill", "status": "NOT_APPLICABLE",
+                                 "detail": capsule_na["reading"]})
+            else:
+                statuses.append(capsule["status"])
+                ap_codes.update(capsule["ap_codes"])
+                if capsule["status"] == "WARN":
+                    verdict_flags.add(PROVEN_ARITHMETIC_ANOMALY)
+                elif capsule["status"] == "INFO":
+                    verdict_flags.add(PROBABLE_ANOMALY)
+                findings.append({"rule": "capsule_fill", "status": capsule["status"], "detail": capsule["calculations"].get("reading", "")})
         for entry in stoichiometry_results:
             cls = entry["result"].get("verdict_class")
             if entry["result"]["status"] == "WARN":
@@ -1345,6 +1353,8 @@ def parse_and_audit_label_text(
                 "reading": capsule["calculations"].get("reading"),
             }
         )
+    if capsule_fill is None and locals().get("capsule_na"):
+        capsule_fill = {"status": "NOT_APPLICABLE", "reason": capsule_na["reason"], "dosage_form": capsule_na["dosage_form"], "reading": capsule_na["reading"]}
     calculations = {
         "counted_powder_mg": round(counted_mg, 3),
         "capsules_per_serving": capsules,
