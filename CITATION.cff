@@ -3,7 +3,7 @@ cff-version: 1.2.0
 message: "If you use these tools, please cite them as below."
 type: software
 title: "acta-probata-mcp: deterministic forensics tools for dietary supplement documents"
-version: "1.0.0"
+version: "1.1.2"
 date-released: "2026-12-27"
 license: MIT
 url: "https://actaprobata.org/"
@@ -11,10 +11,10 @@ repository-code: "https://github.com/Acta-Probata/acta-probata-mcp"
 authors:
   - name: "Acta Probata"
 abstract: >-
-  A Model Context Protocol server exposing seven deterministic tools for the forensic audit of
+  A Model Context Protocol server exposing eight deterministic tools for the forensic audit of
   dietary supplement documents (stoichiometry, proprietary blends, capsule fill physics, heavy
-  metals and limits of quantification, European regulatory status, micronutrient stack audit and
-  OpenCOA document verification). No network access, no model call, every answer traceable to a
+  metals and limits of quantification, European regulatory status, micronutrient stack audit,
+  free-text label parsing and OpenCOA document verification). No network access, no model call, every answer traceable to a
   published specification and a primary legal or chemical source.
 keywords:
   - mcp
