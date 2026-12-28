@@ -1019,12 +1019,49 @@ TOOLS = {
 
 _LABEL_MASS = re.compile(r"(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?![a-z])", re.IGNORECASE)
 _LABEL_SERVING = re.compile(
-    r"serving\s*size\s*:?\s*(?P<count>\d+)\s*(?:\([^)]*\)\s*)?"
-    r"(?P<form>capsules?|softgels?|tablets?|caplets?|gummies|scoops?)",
+    r"(?:serving\s*size|portion\s*journali[eè]re|verzehrempfehlung)\s*:?\s*(?P<count>\d{1,3})\s*(?:\([^)]*\)\s*)?"
+    r"(?P<form>capsules?|softgels?|tablets?|caplets?|gummies|scoops?|veg(?:gie)?\s*caps?|vcaps?|g[ée]lules?|kapseln?|tabletten?|weichkapseln?|fruchtgummis?|gommes?|comprim[ée]s?)",
     re.IGNORECASE,
 )
-_EQUIVALENCE = re.compile(r"equiv(?:alent)?\.?\s*(?:to)?", re.IGNORECASE)
-_ELEMENTAL_CUE = re.compile(r"providing|elemental|yielding|from\s+which", re.IGNORECASE)
+_SERVING_ALT = (
+    re.compile(r"pro\s*tagesdosis\s*\(\s*(?P<count>\d{1,3})\s*(?P<form>kapseln?|tabletten?|softgels?)\s*\)", re.IGNORECASE),
+    re.compile(r"pour\s+(?P<count>\d{1,3})\s*(?P<form>g[ée]lules?|comprim[ée]s?|capsules?|softgels?|sachets?)", re.IGNORECASE),
+    re.compile(r"\b(?P<count>1|2|3|4)\s*(?:veg(?:gie)?\s*caps?|vcaps?)\b", re.IGNORECASE),
+    re.compile(r"\b(?P<count>1|2|3|4)\s*(?P<form>tablets?|softgels?|gummies|scoops?|sachets?)\b", re.IGNORECASE),
+    re.compile(r"\bpro\s+(?P<form>kapsel|tablette)\b", re.IGNORECASE),
+    re.compile(r"\bpar\s+(?P<form>g[ée]lule|comprim[ée])\b", re.IGNORECASE),
+)
+_FORM_CANON = (
+    ("softgel", "softgel"), ("weichkapsel", "softgel"), ("capsule molle", "softgel"),
+    ("gummy", "gummy"), ("gummies", "gummy"), ("gomme", "gummy"), ("fruchtgummi", "gummy"),
+    ("scoop", "scoop"), ("poudre", "scoop"), ("pulver", "scoop"), ("messl", "scoop"), ("cuill", "scoop"),
+    ("tablet", "tablet"), ("tablette", "tablet"), ("tabletten", "tablet"), ("comprim", "tablet"), ("caplet", "tablet"),
+    ("caps", "capsule"), ("gélule", "capsule"), ("gelule", "capsule"), ("kapsel", "capsule"),
+    ("sachet", "sachet"), ("stick", "sachet"), ("beutel", "sachet"), ("drop", "liquid"), ("goutte", "liquid"), ("tropfen", "liquid"),
+)
+
+
+def _canon_form(raw: str) -> str:
+    lowered = str(raw or "").lower()
+    for needle, canon in _FORM_CANON:
+        if needle in lowered:
+            return canon
+    return lowered
+
+
+def _find_serving(text: str):
+    match = _LABEL_SERVING.search(text)
+    if match:
+        return int(match.group("count")), _canon_form(match.group("form"))
+    for pattern in _SERVING_ALT:
+        match = pattern.search(text)
+        if match:
+            groups = match.groupdict()
+            count = int(groups.get("count") or 1)
+            return count, _canon_form(groups.get("form") or "capsule")
+    return None, ""
+_EQUIVALENCE = re.compile(r"equiv(?:alent)?\.?\s*(?:to)?|\bdont\b|\bdavon\b|of\s+which|\u00e9quivalent|entspricht", re.IGNORECASE)
+_ELEMENTAL_CUE = re.compile(r"providing|elemental|yielding|from\s+which|dont|davon|of\s+which|\u00e9l\u00e9mentaire|elementares", re.IGNORECASE)
 _EQUIVALENT_LINE = re.compile(r"\(\s*equiv|equiv(?:alent)?\.?\s+to\b", re.IGNORECASE)
 _MACRO_LINE = re.compile(r"^\s*(?:calories|energy)\b", re.IGNORECASE)
 _EXTRACT_PERCENT = re.compile(r"(?P<pct>\d{1,3}(?:[.,]\d{1,3})?)\s{0,3}%", re.IGNORECASE)
@@ -1266,9 +1303,7 @@ def parse_and_audit_label_text(
 
     # Serving line and truncation guard. A label amputated of its serving-size line, or a text with no
     # usable ingredient line, never receives a PASS or WARN verdict.
-    serving = _LABEL_SERVING.search(text)
-    capsules = int(serving.group("count")) if serving else None
-    form = serving.group("form").lower() if serving else ""
+    capsules, form = _find_serving(text)
     explicit_capsules = 0
     if serving_size_capsules is not None:
         try:
