@@ -109,6 +109,22 @@ def build_server():
     def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None) -> dict:
         return T.parse_and_audit_coa_text(coa_text, daily_serving_g)
 
+    @server.tool(annotations=READ_ONLY, description="Open Evidence Readiness Protocol (E0 to E3) at documentary level: composes the label parser, the COA audit and the OpenCOA validator into one deterministic readiness state. E0_ANOMALY_FLAGGED means a verifiable arithmetic, analytical or regulatory contradiction; E1_INSUFFICIENT_EVIDENCE means opaque evidence; E2_PARTIALLY_DOCUMENTED means clean but incomplete analytical evidence; E3_DOCUMENTARY_VERIFIED means label and finished-product COA agree. Returns evidence_level, ai_guidance, triggered_specs, missing_artifacts, advisory_notes, epistemic_limits and summary. Documentary check only: never medical advice, never a purchase recommendation.")
+    def evaluate_evidence_readiness(
+        label_text: str | None = None,
+        coa_text: str | None = None,
+        opencoa_json: str | None = None,
+        daily_serving_g: float | None = None,
+        reference_date: str | None = None,
+    ) -> dict:
+        return T.evaluate_evidence_readiness(
+            label_text=label_text,
+            coa_text=coa_text,
+            opencoa_json=opencoa_json,
+            daily_serving_g=daily_serving_g,
+            reference_date=reference_date,
+        )
+
     @server.resource(_resources.TAXONOMY_URI, name="ap-m-taxonomy", description="The 42 published AP-M specifications with canonical URLs.", mime_type="application/json")
     def taxonomy() -> str:
         return _resources.taxonomy_resource()

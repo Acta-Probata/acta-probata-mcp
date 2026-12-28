@@ -17,6 +17,7 @@ EXPECTED_TOOLS = {
     "verify_opencoa_document",
     "check_eu_health_claim",
     "parse_and_audit_coa_text",
+    "evaluate_evidence_readiness",
 }
 
 
@@ -69,12 +70,16 @@ def test_call_tool_returns_a_json_payload_for_each_tool():
         "parse_and_audit_label_text": {"label_text": "Serving size: 1 capsule\nZinc 15 mg"},
         "check_eu_health_claim": {"query": "isomaltulose"},
         "parse_and_audit_coa_text": {"coa_text": "Certificate of analysis\nLead (Pb) 0.12 mg/kg (LOQ 0.10 mg/kg)", "daily_serving_g": 2},
+        "evaluate_evidence_readiness": {"label_text": "Serving size: 1 capsule\nCoenzyme Q10 100 mg"},
     }
     assert set(calls) == EXPECTED_TOOLS
     for name, arguments in calls.items():
         result = _run(server.call_tool(name, arguments))
         text = _blocks(result)[0].text
         payload = json.loads(text)
+        if name == "evaluate_evidence_readiness":
+            assert payload["evidence_level"].startswith("E")
+            continue
         assert payload["status"] in ("PASS", "INFO", "INSUFFICIENT_DATA", "WARN", "CRITICAL", "INVALID"), name
         assert payload["verdict_class"] in ("PROVEN_ARITHMETIC_ANOMALY", "PROBABLE_ANOMALY", "INSUFFICIENT_DATA", "COMPLIANT_NO_ANOMALY_DETECTED"), name
         assert isinstance(payload["advisory_notes"], list), name

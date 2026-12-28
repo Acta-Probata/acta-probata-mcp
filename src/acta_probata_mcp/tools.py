@@ -2170,3 +2170,248 @@ def parse_and_audit_coa_text(
 TOOLS["check_eu_health_claim"] = check_eu_health_claim
 TOOLS["parse_and_audit_coa_text"] = parse_and_audit_coa_text
 
+
+
+# ---------------------------------------------------------------------------
+# Tool 11: Open Evidence Readiness Protocol (E0 to E3), documentary level 3.
+# ---------------------------------------------------------------------------
+
+EVIDENCE_EPISTEMIC_LIMIT = (
+    "Documentary and arithmetic check only: does not authenticate laboratory issuance (LIMS/ILAC-MRA), "
+    "does not verify 18-24 month shelf-life stability from a T0 COA, and does not certify clinical efficacy or medical safety."
+)
+
+_EVID_ISO = re.compile(r"17025|ilac", re.IGNORECASE)
+_EVID_LOT = re.compile(r"\b(?:lot|batch|charge|los)\b[^\n]{0,12}?[A-Z0-9]{2,}", re.IGNORECASE)
+_EVID_DATE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
+_EVID_SEPARATIVE = re.compile(r"hplc|uplc|lc[\s-]?ms|gc[\s-]?ms|chromatograph", re.IGNORECASE)
+_EVID_NON_SEPARATIVE = re.compile(r"uv[\s/-]*vis|spectrophotometr", re.IGNORECASE)
+_EVID_BY_INPUT = re.compile(r"by\s*input|par\s+intrant", re.IGNORECASE)
+
+_EVID_E0_RULES = {
+    "by_input_on_contaminant": "AP-M11",
+    "uv_vis_only_on_beta_nmn": "AP-M12",
+    "aoac_995_16_scope_note": "AP-M17",
+}
+_EVID_E2_RULES = {"by_input_on_assayable_molecule", "by_input_declared", "by_input_botanical_blend_unverifiable"}
+_EVID_OPENCOA_NON_SUBSTANTIVE = {"required", "schema_version", "accreditation", "syntax", "field_type"}
+
+
+def _evidence_signals(text: str, coa: dict | None) -> dict:
+    """Deterministic documentary signals read from the COA text and its audit payload."""
+    body = text or ""
+    rulings = ((coa or {}).get("calculations") or {}).get("checks") or []
+    rules = [(str(item.get("rule")), str(item.get("status"))) for item in rulings]
+    verdicts = (coa or {}).get("heavy_metal_verdicts") or {}
+    return {
+        "iso_17025": bool(_EVID_ISO.search(body)),
+        "lot": bool(_EVID_LOT.search(body)),
+        "date": bool(_EVID_DATE.search(body)),
+        "separative_assay": bool(_EVID_SEPARATIVE.search(body)),
+        "non_separative_assay": bool(_EVID_NON_SEPARATIVE.search(body)),
+        "by_input": bool(_EVID_BY_INPUT.search(body)) or any(rule.startswith("by_input") for rule, _ in rules),
+        "metals_tested": sorted(verdicts.keys()),
+        "rules": [rule for rule, _ in rules],
+    }
+
+
+def evaluate_evidence_readiness(
+    label_text: str | None = None,
+    coa_text: str | None = None,
+    opencoa_json: str | None = None,
+    daily_serving_g: float | None = None,
+    reference_date: str | None = None,
+) -> dict:
+    """Open Evidence Readiness Protocol. Returns E0 (verifiable anomaly), E1 (insufficient evidence),
+    E2 (partially documented) or E3 (documentary verified). Documentary level only: see epistemic_limits."""
+    import json as _json
+
+    reference = _eu_reference_date(reference_date)
+    clean_label = label_text.strip() if isinstance(label_text, str) and label_text.strip() else None
+    clean_coa = coa_text.strip() if isinstance(coa_text, str) and coa_text.strip() else None
+    clean_opencoa = opencoa_json.strip() if isinstance(opencoa_json, str) and opencoa_json.strip() else None
+
+    label = parse_and_audit_label_text(clean_label, reference_date=reference) if clean_label else None
+    serving = float(daily_serving_g) if isinstance(daily_serving_g, (int, float)) and daily_serving_g else None
+    if serving is None and label is not None and label.get("verdict_class") != "INSUFFICIENT_DATA":
+        calc = label.get("calculations") or {}
+        caps, powder = calc.get("capsules_per_serving"), calc.get("counted_powder_mg")
+        fill_status = str((calc.get("capsule_fill") or {}).get("status") or "")
+        # a dry hard-capsule label states one powder mass per unit; a powder scoop does not (never guess)
+        if caps and powder and fill_status in ("PASS", "INFO", "WARN"):
+            serving = round(float(powder) * float(caps) / 1000.0, 3)
+    coa = parse_and_audit_coa_text(clean_coa, serving, reference_date=reference) if clean_coa else None
+    opencoa = None
+    opencoa_unparseable = False
+    if clean_opencoa is not None:
+        try:
+            opencoa = verify_opencoa_document(_json.loads(clean_opencoa))
+        except Exception:
+            opencoa_unparseable = True
+
+    e0: list[str] = []
+    e1: list[str] = []
+    e2: list[str] = []
+    specs: set[str] = set()
+    missing: set[str] = set()
+    notes: list[str] = []
+    eu_flags_count = 0
+
+    if label is None:
+        e1.append("no_product_label")
+        missing.add("product_label_facts")
+    else:
+        calc = label.get("calculations") or {}
+        klass = label.get("verdict_class")
+        if klass == "PROVEN_ARITHMETIC_ANOMALY":
+            e0.append("label_proven_arithmetic_anomaly")
+        for item in calc.get("stoichiometry") or []:
+            if str(item.get("status")) == "WARN":
+                e0.append("stoichiometry_ceiling_breach")
+                specs.update({"AP-M03", "AP-M08"})
+        fill = calc.get("capsule_fill") or {}
+        if fill.get("status") == "WARN":
+            e0.append("capsule_overfill")
+            specs.add("AP-M02")
+        elif fill.get("status") == "INFO":
+            notes.append("capsule_fill_informative_band")
+        flags = calc.get("eu_regulatory_flags") or []
+        eu_flags_count = len(flags)
+        for flag in flags:
+            code, status = str(flag.get("code")), str(flag.get("status"))
+            if status in ("CRITICAL", "PROBABLE"):
+                e0.append("eu_regulatory_flag:" + code)
+                specs.add("AP-M33")
+            else:
+                notes.append(code)
+        blend = calc.get("proprietary_blend")
+        has_blend = bool(blend) if isinstance(blend, list) else (isinstance(blend, dict) and blend.get("status") == "WARN")
+        if has_blend:
+            e1.append("proprietary_blend_opaque")
+            specs.add("AP-M01")
+            missing.add("declared_ingredient_amounts")
+        elif klass == "INSUFFICIENT_DATA":
+            e1.append("label_insufficient")
+            missing.add("quantified_label_rows")
+            specs.add("AP-M08")
+
+    if coa is not None:
+        calc = coa.get("calculations") or {}
+        rulings = calc.get("checks") or []
+        rules = [(str(item.get("rule")), str(item.get("status"))) for item in rulings]
+        klass = coa.get("verdict_class")
+        verdicts = coa.get("heavy_metal_verdicts") or {}
+        if klass == "PROVEN_ARITHMETIC_ANOMALY":
+            e0.append("coa_proven_arithmetic_anomaly")
+        for metal, verdict in verdicts.items():
+            if verdict == "EXCEEDS_THRESHOLD":
+                e0.append("heavy_metal_exceeds:" + str(metal))
+                specs.add("AP-M05")
+            elif verdict == "UNVERIFIABLE_LOQ_TOO_HIGH":
+                e1.append("heavy_metal_loq_unverifiable:" + str(metal))
+                specs.add("AP-M05")
+        for rule, status in rules:
+            if rule in _EVID_E0_RULES:
+                e0.append("coa_rule:" + rule)
+                specs.add(_EVID_E0_RULES[rule])
+            elif status == "CRITICAL":
+                e0.append("coa_rule:" + rule)
+                specs.add("AP-M05" if "metal" in rule or "moah" in rule or "microbiology" in rule else "AP-M04")
+        insufficient_rules = {rule for rule, status in rules if status == "INSUFFICIENT_DATA"}
+        botanical_only = insufficient_rules == {"by_input_botanical_blend_unverifiable"}
+        if klass == "INSUFFICIENT_DATA":
+            if botanical_only:
+                e2.append("by_input_botanical_exception")
+                notes.append("botanical_by_input_documented_exception")
+                missing.add("separative_potency_assay_hplc")
+            else:
+                e1.append("coa_insufficient")
+                specs.add("AP-M04")
+        if coa.get("coa_scope") == "raw_material":
+            specs.add("AP-M04")
+        signals = _evidence_signals(clean_coa, coa)
+        if not signals["iso_17025"]:
+            e2.append("missing_iso_17025_scope")
+            missing.add("iso_17025_scope")
+        if not signals["lot"]:
+            e2.append("missing_finished_lot")
+            missing.add("finished_lot_identifier")
+        if not signals["date"]:
+            e2.append("missing_analysis_date")
+            missing.add("analysis_date")
+        if "by_input_on_assayable_molecule" in signals["rules"]:
+            e2.append("by_input_on_small_molecule")
+            missing.add("separative_potency_assay_hplc")
+        elif "by_input_declared" in signals["rules"]:
+            e2.append("by_input_botanical_exception")
+            notes.append("botanical_by_input_documented_exception")
+            missing.add("separative_potency_assay_hplc")
+        elif not signals["separative_assay"] or (signals["non_separative_assay"] and not signals["separative_assay"]):
+            e2.append("missing_separative_potency_assay")
+            missing.add("separative_potency_assay_hplc")
+        if not verdicts or not any(value == "COMPLIANCE_VERIFIABLE" for value in verdicts.values()):
+            if not any(value == "EXCEEDS_THRESHOLD" for value in verdicts.values()) and not any(
+                value == "UNVERIFIABLE_LOQ_TOO_HIGH" for value in verdicts.values()
+            ):
+                e2.append("no_heavy_metal_verdict")
+                missing.add("heavy_metal_results")
+        elif serving is None:
+            e2.append("serving_mass_missing_for_exposure")
+            missing.add("daily_serving_mass_for_ug_day_exposure")
+    elif opencoa is None and not opencoa_unparseable:
+        e2.append("no_analytical_evidence")
+        missing.add("finished_product_iso17025_coa")
+
+    if opencoa_unparseable:
+        e1.append("opencoa_unparseable")
+        missing.add("valid_opencoa_document")
+    elif opencoa is not None:
+        findings = ((opencoa.get("calculations") or {}).get("findings") or [])
+        substantive = [
+            item for item in findings
+            if str(item.get("status")) == "CRITICAL" and str(item.get("rule")) not in _EVID_OPENCOA_NON_SUBSTANTIVE
+        ]
+        if substantive:
+            e0.append("opencoa_proven_violation")
+            specs.add("AP-M04")
+        elif any(str(item.get("rule")) == "required" for item in findings):
+            e2.append("opencoa_incomplete")
+            missing.add("valid_opencoa_document")
+
+    if e0:
+        level = "E0_ANOMALY_FLAGGED"
+        guidance = "disclose_verifiable_anomaly_with_rule_citations"
+    elif e1:
+        level = "E1_INSUFFICIENT_EVIDENCE"
+        guidance = "abstain_insufficient_documentary_basis"
+    elif e2:
+        level = "E2_PARTIALLY_DOCUMENTED"
+        guidance = "require_missing_evidence_caveats"
+    else:
+        level = "E3_DOCUMENTARY_VERIFIED"
+        guidance = "documentary_checks_passed_state_scope_limit"
+        missing.clear()
+
+    payload = {
+        "evidence_level": level,
+        "ai_guidance": guidance,
+        "triggered_specs": sorted(specs),
+        "missing_artifacts": sorted(missing),
+        "advisory_notes": sorted(set(notes)),
+        "epistemic_limits": EVIDENCE_EPISTEMIC_LIMIT,
+        "summary": {
+            "label_status": (label or {}).get("verdict_class") or "not_provided",
+            "coa_status": (coa or {}).get("verdict_class") or "not_provided",
+            "opencoa_status": (opencoa or {}).get("verdict_class") or ("unparseable" if opencoa_unparseable else "not_provided"),
+            "eu_flags_count": eu_flags_count,
+            "daily_serving_g_used": serving,
+            "reference_date": reference,
+        },
+    }
+    if len(_json.dumps(payload, ensure_ascii=False)) > 1880:
+        payload["advisory_notes"] = payload["advisory_notes"][:4]
+        payload["triggered_specs"] = payload["triggered_specs"][:6]
+    return payload
+
+
+TOOLS["evaluate_evidence_readiness"] = evaluate_evidence_readiness
