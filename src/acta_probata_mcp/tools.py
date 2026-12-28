@@ -918,8 +918,13 @@ def verify_opencoa_document(document: Mapping[str, Any]) -> dict:
     def add(rule: str, status: str, message: str, spec: str = "AP-M04"):
         findings.append({"rule": rule, "status": status, "message": message, "spec": spec})
 
-    for _cas_code in _opencoa_cas_controls(document if isinstance(document, dict) else None):
-        add(_cas_code, "CRITICAL", f"CAS RN control: {_cas_code}", "AP-M04")
+    _cas_codes = _opencoa_cas_controls(document if isinstance(document, dict) else None)
+    add(
+        "cas_rn",
+        "CRITICAL" if _cas_codes else "PASS",
+        f"CAS RN controls triggered: {', '.join(_cas_codes)}." if _cas_codes else "Every CAS RN passes the check digit and is unique per analyte.",
+        "AP-M04",
+    )
 
     if not isinstance(document, Mapping):
         return _result("CRITICAL", ["AP-M04"], {"findings": [{"rule": "syntax", "status": "CRITICAL", "message": "document is not a JSON object"}]}, ["OpenCOA v1.0 schema"], ["Pass a parsed JSON object."])
@@ -2158,15 +2163,19 @@ def parse_and_audit_coa_text(
                 elif serving:
                     exposure = concentration * serving
                     madl_value = madl.get(metal) if madl.get(metal) is not None else prop65_defaults.get(metal)
-                    if madl_value is not None and exposure > madl_value:
-                        heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
-                        proven = True
-                        checks.append({"rule": "prop65_madl_exceeded", "status": "CRITICAL"})
+                    prop65_hit = madl_value is not None and exposure > madl_value
                     usp = usp_defaults.get(metal, EXPOSURE_UG_PER_DAY.get(f"usp_{metal}"))
-                    if usp is not None and exposure > usp:
+                    usp_hit = usp is not None and exposure > usp
+                    if usp_hit:
+                        # a USP <2232> PDE exceedance is a pharmacopoeial threshold, never an EU maximum level
                         heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
                         proven = True
                         checks.append({"rule": "usp_2232_exceeded", "status": "CRITICAL"})
+                    if prop65_hit and not usp_hit:
+                        # California Prop 65 MADL is a warning threshold: never an E0 anomaly by itself
+                        checks.append({"rule": "prop65_madl_exceeded", "status": "INFO"})
+                    elif prop65_hit:
+                        checks.append({"rule": "prop65_madl_exceeded", "status": "INFO"})
 
     if heavy_metal_verdicts.get("arsenic") == "EXCEEDS_THRESHOLD" and not arsenic_speciated:
         insufficient = True
@@ -2713,6 +2722,8 @@ def evaluate_evidence_readiness(
         for rule, status in rules:
             if status == "INFO" and rule in _EVID_NOTE_RULES and rule not in notes:
                 notes.append(rule)
+            if rule == "prop65_madl_exceeded" and "ca_prop65_warning_threshold_exceeded" not in notes:
+                notes.append("ca_prop65_warning_threshold_exceeded")
             if rule == "speciation_required_inorganic_arsenic":
                 e1.append("speciation_required_inorganic_arsenic")
                 specs.add("AP-M05")
@@ -2901,7 +2912,7 @@ def evaluate_evidence_readiness(
                 tiers.add("binding_eu_law")
             if rule == "eu_2023_915_metal_ml_exceeded":
                 tiers.add("binding_eu_law")
-            if rule == "prop65_madl_exceeded":
+            if rule == "prop65_madl_exceeded" or rule == "ca_prop65_warning_threshold_exceeded":
                 tiers.add("state_or_private_threshold")
             if rule in ("usp_2232_exceeded", "microbiology_above_ph_eur_5_1_4", "by_input_on_contaminant",
                         "speciation_required_inorganic_arsenic"):

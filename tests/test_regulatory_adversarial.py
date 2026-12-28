@@ -26,8 +26,17 @@ def test_t01_lead_within_eu_limit_but_above_prop65_is_a_state_threshold_not_eu_l
     result = gate("Serving size: 1 capsule\nVitamin C 100 mg\nOther ingredients: rice flour",
                   coa_text("Assay: HPLC Vitamin C 99.2%\n", "Lead (Pb) 2.0 mg/kg\nCadmium (Cd) 0.01 mg/kg\nMercury (Hg) 0.002 mg/kg\n"),
                   1.0)
+    assert result["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert "ca_prop65_warning_threshold_exceeded" in result["advisory_notes"]
+    assert tiers(result) == ["state_or_private_threshold"]
+
+
+def test_t01b_lead_2_5_mg_kg_at_3_g_per_day_is_usp_not_eu_law():
+    result = gate("Serving size: 2 capsules\nVitamin C 500 mg\nOther ingredients: rice flour",
+                  coa_text("Assay: HPLC Vitamin C 99.2%\n", "Lead (Pb) 2.5 mg/kg\nCadmium (Cd) 0.01 mg/kg\nMercury (Hg) 0.002 mg/kg\n"),
+                  3.0)
     assert result["evidence_level"] == "E0_ANOMALY_FLAGGED"
-    assert "state_or_private_threshold" in tiers(result)
+    assert "pharmacopoeial_technical" in tiers(result)
     assert "binding_eu_law" not in tiers(result)
 
 
