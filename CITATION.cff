@@ -14,10 +14,10 @@ abstract: >-
   Version 1.2.0 adds a four-level epistemic verdict taxonomy (PROVEN_ARITHMETIC_ANOMALY,
   PROBABLE_ANOMALY, INSUFFICIENT_DATA, COMPLIANT_NO_ANOMALY_DETECTED), a label truncation
   detector, an ambiguous salt hydration guard and explicit counted/excluded line accounting.
-  A Model Context Protocol server exposing eight deterministic tools for the forensic audit of
+  A Model Context Protocol server exposing eleven deterministic tools for the forensic audit of
   dietary supplement documents (stoichiometry, proprietary blends, capsule fill physics, heavy
   metals and limits of quantification, European regulatory status, micronutrient stack audit,
-  free-text label parsing and OpenCOA document verification). No network access, no model call, every answer traceable to a
+  free-text label parsing, multi-active declared-actives coverage, cross-document evidence readiness (E0 to E3) and OpenCOA document verification). No network access, no model call, every answer traceable to a
   published specification and a primary legal or chemical source.
 keywords:
   - mcp

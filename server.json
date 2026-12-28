@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Acta-Probata/acta-probata-mcp",
-  "description": "Deterministic MCP server for supplement label, stoichiometry and EU regulatory audits",
+  "description": "Deterministic MCP server, 11 tools for supplement label, COA and EU regulatory audits",
   "version": "2.1.1",
   "repository": {
     "url": "https://github.com/Acta-Probata/acta-probata-mcp",

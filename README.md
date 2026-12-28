@@ -2,7 +2,7 @@
 
 mcp-name: io.github.Acta-Probata/acta-probata-mcp
 
-A Model Context Protocol server that exposes ten deterministic forensic tools for dietary
+A Model Context Protocol server that exposes eleven deterministic forensic tools for dietary
 supplement documents. Each tool is a pure function: no network access, no model call, no file
 read. Every answer carries a status, the AP-M specifications it rests on, the arithmetic it
 performed, the primary source of each constant, its limitations and the canonical specification URLs.
@@ -52,10 +52,11 @@ claude mcp add acta-probata -- uvx acta-probata-mcp
 Add a stdio server with the command `uvx` and the argument `acta-probata-mcp`, or
 `acta-probata-mcp` when the package is installed in the active Python environment.
 
-## The ten tools
+## The eleven tools
 
 | Tool | Question it answers | Specifications |
 | --- | --- | --- |
+| `evaluate_evidence_readiness(raw_submission, label_text, coa_text, opencoa_json, daily_serving_g, reference_date)` | What is the documentary evidence readiness of a supplement file (E0 to E3): label arithmetic, certificate analyte and potency cross-check, declared-actives coverage, EU flags, in one deterministic call? | AP-M02, AP-M03, AP-M04, AP-M05, AP-M11, AP-M12, AP-M13, AP-M17, AP-M33 |
 | `parse_and_audit_label_text(label_text, capsule_size, density_profile)` | What does a whole label printed as free text add up to? Counted powder mass per capsule (equivalence statements and IU excluded), proprietary blend bounds, salt versus elemental mass, standardised extract percentages | AP-M01, AP-M02, AP-M03, AP-M08 |
 | `check_stoichiometry(salt_type, compound_mg, elemental_mg)` | Can this compound mass carry this elemental mass? Theoretical share of 14 reference salts with hydration states; di-magnesium malate accepted up to 23% magnesium | AP-M03, AP-M08 |
 | `check_proprietary_blend(total_blend_mg, ingredient_count, target_rank)` | What is the strict bound `a_k <= W / k` of the k-th ingredient of a descending blend? | AP-M01 |
@@ -143,7 +144,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite covers the ten tools and their anti-false-positive traps (di-magnesium malate never
+The suite covers the eleven tools and their anti-false-positive traps (di-magnesium malate never
 flagged, a censored result is not a zero, a softgel never raises a capsule warning, a high
 percentage of the daily value is not a violation), a real protocol exchange over the server
 (`list_tools`, `call_tool`, `list_resources`, `read_resource`), a lexical audit and the numeric

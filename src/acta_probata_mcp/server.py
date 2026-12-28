@@ -1,4 +1,4 @@
-"""Model Context Protocol server (stdio) exposing the eight forensic tools and two resources.
+"""Model Context Protocol server (stdio) exposing the eleven forensic tools and two resources.
 
 Works with the mcp 1.x and 2.x SDKs: the server class is called FastMCP in 1.x and MCPServer in 2.x.
 No tool performs a network request, so the server runs offline and answers deterministically.
