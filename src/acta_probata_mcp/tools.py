@@ -75,6 +75,9 @@ def _default_verdict_class(status: str) -> str:
     return COMPLIANT_NO_ANOMALY_DETECTED
 
 
+_UNSET = object()
+
+
 def _result(
     status: str,
     ap_codes: list,
@@ -83,20 +86,31 @@ def _result(
     limitations: list,
     verdict_class: str | None = None,
     advisory_notes: list | None = None,
+    authoritative_total_mg_per_capsule: Any = _UNSET,
     **extra: Any,
 ) -> dict:
-    payload = {
+    """Build the tool payload. Key order is contractual: the decisive keys come first so that a
+    reader (or a log truncated on a fixed budget) never loses the verdict to the detail."""
+    payload: dict[str, Any] = {
         "status": status,
         "verdict_class": verdict_class or _default_verdict_class(status),
-        "advisory_notes": list(advisory_notes or []),
-        "ap_codes": ap_codes,
-        "calculations": calculations,
-        "evidence_basis": evidence,
-        "limitations": limitations,
-        "canonical_urls": _urls(*[code.split()[0].rstrip(",") for code in ap_codes]),
     }
+    if authoritative_total_mg_per_capsule is not _UNSET:
+        payload["authoritative_total_mg_per_capsule"] = authoritative_total_mg_per_capsule
+    payload["advisory_notes"] = list(advisory_notes or [])
+    payload["ap_codes"] = ap_codes
+    payload["calculations"] = calculations
+    payload["evidence_basis"] = evidence
+    payload["limitations"] = limitations
+    payload["canonical_urls"] = _urls(*[code.split()[0].rstrip(",") for code in ap_codes])
     payload.update(extra)
     return payload
+
+
+def _short_line(text: str, limit: int = 28) -> str:
+    """Echo of a printed line, cut to a fixed budget: the caller already holds the full label."""
+    value = str(text or "").strip()
+    return value if len(value) <= limit else value[:limit].rstrip()
 
 
 def _round(value: float, digits: int = 2) -> float:
@@ -332,14 +346,16 @@ def check_capsule_capacity(
     capsule_size: str = "00",
     density_profile: str = "standard",
 ) -> dict:
-    """Compare the counted powder mass per capsule with the physical fill window.
+    """LOW-LEVEL CALCULATOR ONLY when you already have a single verified numeric mass and NO
+    multi-line label text. Do NOT use on full supplement labels (dry-herb equivalents and
+    salt/elemental lines will be double-counted); call parse_and_audit_label_text instead.
 
-    Pass the counted physical powder mass only: never add dry-herb equivalence statements
-    ('equiv. to 3,000 mg dry root') or IU to ``total_active_mg``. When a label is provided, call
-    ``parse_and_audit_label_text`` first and reuse its ``authoritative_total_mg_per_capsule`` rather
-    than summing by hand. A mass inside the window is ``INFO`` with verdict class
+    Compare the counted powder mass per capsule with the physical fill window. Pass the counted
+    physical powder mass only: never add dry-herb equivalence statements ('equiv. to 3,000 mg dry
+    root') or IU to ``total_active_mg``. A mass inside the window is ``INFO`` with verdict class
     ``PROBABLE_ANOMALY`` (the upper band needs the assumed density to be met); a mass above the
-    window is ``WARN`` (proven physical breach).
+    window is ``WARN`` (proven physical breach); a mass below the floor is a legal light fill,
+    ``PASS``.
     """
     form = str(dosage_form or "hard_capsule").strip().lower()
     count = int(capsule_count or 0)
@@ -378,28 +394,23 @@ def check_capsule_capacity(
     }
     if per_capsule is None:
         return _result("INFO", ["AP-M02"], calculations, ["AP-M02: window = volume (mL) x bulk density (g/mL)."], ["capsule_count must be positive."])
-    assumptions = (
-        f"{size['label']} capsule ({size['volume_ml']} mL) at an assumed bulk density of {density['min']} to "
-        f"{density['max']} g/mL ({density['label']})"
-    )
+    assumptions = f"{size['label']} capsule at {density['min']} to {density['max']} g/mL"
     if per_capsule > window_max:
         status = "WARN"
         reading = (
-            f"{_round(per_capsule, 1)} mg/capsule exceeds the physical fill window of a {assumptions}: "
-            f"{window_min} to {window_max} mg. The counted mass may include a dry-herb equivalence, or a larger capsule, "
-            "or a denser powder is implied."
+            f"{_round(per_capsule, 1)} mg/capsule exceeds the physical fill window ({window_min} to {window_max} mg, "
+            f"{assumptions})."
         )
     elif per_capsule >= window_min:
         status = "INFO"
         reading = (
-            f"{_round(per_capsule, 1)} mg/capsule is inside the fill window of a {assumptions}: {window_min} to "
-            f"{window_max} mg. The upper part of the range requires the assumed density to be met."
+            f"{_round(per_capsule, 1)} mg/capsule is inside the fill window ({window_min} to {window_max} mg, "
+            f"{assumptions}); the upper band needs the assumed density."
         )
     else:
         status = "PASS"
-        reading = (
-            f"{_round(per_capsule, 1)} mg/capsule is below the fill window floor of {window_min} mg for a {assumptions}."
-        )
+        # A light fill is legal: the wording stays neutral and never reads as an AP-M02 overload.
+        reading = f"{_round(per_capsule, 1)} mg/capsule: Within physical capacity (light fill; not an AP-M02 overload breach)."
     calculations["reading"] = reading
     return _result(
         status,
@@ -1022,33 +1033,29 @@ def _label_rows(label_text: str) -> list[dict]:
     return rows
 
 
-def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", density_profile: str = "standard") -> dict:
-    """Parse a complete supplement label written as free text and run the deterministic checks on it.
+def parse_and_audit_label_text(
+    label_text: str,
+    capsule_size: str = "00",
+    density_profile: str = "standard",
+    serving_size_capsules: int | None = None,
+) -> dict:
+    """PRIMARY ENTRY POINT for any supplement label text. Always call this FIRST with the verbatim
+    label text (and serving_size_capsules if known). Handles capsule fill (AP-M02), mineral
+    stoichiometry (AP-M03/AP-M08), proprietary blends (AP-M01), and standardization in one
+    deterministic call. Do NOT call check_capsule_capacity separately when auditing a printed
+    label, and NEVER override authoritative_total_mg_per_capsule with mental arithmetic.
 
-    Always call this tool first with the label text exactly as printed, verbatim and not summarised:
-    the serving-size line ('Serving size: N capsules') and every ingredient line must be present. The
-    parser detects a truncated document: when ingredient masses are present but the serving-size line
-    is missing, or when no usable ingredient line is found, it returns ``INSUFFICIENT_DATA`` with
-    ``missing_fields`` and a ``remediation`` instruction instead of a PASS or WARN verdict. Re-call it
-    with the complete label text, or conclude that the evidence is insufficient.
+    The payload opens with the decisive keys in this order: ``status`` (PASS, INFO, WARN,
+    INSUFFICIENT_DATA, INVALID), ``verdict_class`` (PROVEN_ARITHMETIC_ANOMALY, PROBABLE_ANOMALY,
+    INSUFFICIENT_DATA, COMPLIANT_NO_ANOMALY_DETECTED), ``authoritative_total_mg_per_capsule``,
+    ``advisory_notes``, then ``calculations`` with the concise sub-checks ``capsule_fill``,
+    ``stoichiometry``, ``proprietary_blend``, ``counted_lines`` and ``excluded_lines``. A rounding
+    tolerance inside 15% is an advisory note and never degrades ``status`` below PASS.
 
-    Read the answer through ``verdict_class``: ``PROVEN_ARITHMETIC_ANOMALY`` (a deterministic breach:
-    salt stoichiometry above tolerance, mass above the physical capsule fill window),
-    ``PROBABLE_ANOMALY`` (conditional alert, e.g. a mass inside the fill window whose upper band needs
-    the assumed density), ``INSUFFICIENT_DATA`` (truncated label or ambiguous generic salt hydration,
-    with ``human_review_required`` true) or ``COMPLIANT_NO_ANOMALY_DETECTED``. A rounding tolerance
-    inside 15% is reported in ``advisory_notes`` and never degrades ``status`` below PASS.
-
-    ``calculations`` carries ``counted_lines`` (lines summed into the powder mass, with the retained
-    mg), ``excluded_lines`` (each excluded line or token with its reason: dry-herb equivalence, IU,
-    elemental sub-declaration already counted in the salt compound), ``counted_mass_source`` and
-    ``authoritative_total_mg_per_capsule``. Never override that authoritative total or the verdict
-    with mental arithmetic; never add dry-herb 'equiv. to' lines in check_capsule_capacity.
-
-    The parser applies AP-M01 (proprietary blend bound), AP-M02 (mass per capsule against the fill
-    window of the named capsule size and density profile), AP-M03 / AP-M08 (salt mass versus
-    elemental mass; ambiguous generic salt names return INSUFFICIENT_DATA, di-magnesium malate
-    accepted up to its ceiling) and reports the standardised extracts (mass x percentage).
+    The serving count is read from the printed 'Serving size: N capsule(s)' line; when that line is
+    absent and ``serving_size_capsules`` is given (integer >= 1) the parser uses it. When both are
+    missing while ingredient masses are present, the answer is INSUFFICIENT_DATA (truncated label)
+    with a one-line remediation: pass serving_size_capsules or include the serving-size line.
     """
     text = str(label_text or "")
     if not text.strip():
@@ -1174,7 +1181,7 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
                 excluded_lines.append(
                     {
                         "line": line,
-                        "reason": "dry_herb_equivalence_not_physical_mass",
+                        "reason": "dry_herb_equivalence",
                         "excluded_mg": round(sum(token["mg"] for token in masses), 3),
                     }
                 )
@@ -1182,12 +1189,12 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
                 counted_mg += compound
                 counted_line_count += 1
                 counted_lines.append(
-                    {"line": line, "retained_mg": round(compound, 3), "basis": "compound_mass_of_salt"}
+                    {"line": line, "retained_mg": round(compound, 3), "basis": "salt_compound"}
                 )
                 excluded_lines.append(
                     {
                         "line": line,
-                        "reason": "elemental_sub_declaration_already_counted_in_salt",
+                        "reason": "elemental_sub_declaration",
                         "raw": elemental_token["raw"],
                         "excluded_mg": round(elemental_token["mg"], 3),
                     }
@@ -1202,7 +1209,7 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
             excluded_lines.append(
                 {
                     "line": line,
-                    "reason": "dry_herb_equivalence_not_physical_mass",
+                    "reason": "dry_herb_equivalence",
                     "excluded_mg": round(sum(token["mg"] for token in masses), 3),
                 }
             )
@@ -1216,7 +1223,7 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
             excluded_lines.append(
                 {
                     "line": line,
-                    "reason": "dry_herb_equivalence_not_physical_mass",
+                    "reason": "dry_herb_equivalence",
                     "raw": ", ".join(token["raw"] for token in dropped),
                     "excluded_mg": round(sum(token["mg"] for token in dropped), 3),
                 }
@@ -1227,14 +1234,25 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
             retained = sum(token["mg"] for token in kept)
             counted_mg += retained
             counted_line_count += 1
-            counted_lines.append({"line": line, "retained_mg": round(retained, 3), "basis": "declared_mass"})
+            counted_lines.append({"line": line, "retained_mg": round(retained, 3), "basis": "declared"})
 
     # Serving line and truncation guard. A label amputated of its serving-size line, or a text with no
     # usable ingredient line, never receives a PASS or WARN verdict.
     serving = _LABEL_SERVING.search(text)
     capsules = int(serving.group("count")) if serving else None
     form = serving.group("form").lower() if serving else ""
-    truncated = bool(parsed_lines) and serving is None
+    explicit_capsules = 0
+    if serving_size_capsules is not None:
+        try:
+            explicit_capsules = int(serving_size_capsules)
+        except (TypeError, ValueError):
+            explicit_capsules = 0
+    if capsules is None and explicit_capsules >= 1:
+        # The caller supplied the serving count with no serving-size line: the form defaults to a
+        # two-piece hard capsule, the shape this parser is specified for.
+        capsules = explicit_capsules
+        form = form or "capsule"
+    truncated = bool(parsed_lines) and capsules is None
     no_usable_line = not parsed_lines
     insufficient = truncated or no_usable_line
 
@@ -1249,7 +1267,10 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
         advisory_notes = []
         malformed_lines = 0
         missing_fields = ["serving_size_or_unit_count"] if truncated else ["parseable_ingredient_lines"]
-        remediation = "Re-call parse_and_audit_label_text with the complete, verbatim label text including serving size and all printed ingredient lines."
+        remediation = (
+            "Pass serving_size_capsules (integer) or include the verbatim "
+            "'Serving size: N capsule(s)' line in label_text."
+        )
         verdict_class = INSUFFICIENT_DATA
         statuses = []
         ap_codes = {"AP-M01", "AP-M02", "AP-M03"}
@@ -1282,35 +1303,62 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
             verdict_class = COMPLIANT_NO_ANOMALY_DETECTED
         status = _worst(statuses) if statuses else "PASS"
 
+    capsule_fill = None
+    if capsule:
+        dosage_form = capsule["calculations"].get("dosage_form")
+        capsule_fill = {"status": capsule["status"]}
+        if dosage_form != "hard_capsule":
+            capsule_fill["dosage_form"] = dosage_form
+        capsule_fill.update(
+            {
+                "mg_per_capsule": capsule["calculations"].get("mg_per_capsule"),
+                "window_min_mg": capsule["calculations"].get("window_min_mg"),
+                "window_max_mg": capsule["calculations"].get("window_max_mg"),
+                "reading": capsule["calculations"].get("reading"),
+            }
+        )
     calculations = {
-        "lines_parsed": parsed_lines,
         "counted_powder_mg": round(counted_mg, 3),
-        "counted_lines": counted_lines,
-        "counted_lines_count": counted_line_count,
-        "excluded_lines": excluded_lines,
-        "counted_mass_source": (
-            "sum of printed physical masses per serving: salt compound mass counted once, elemental "
-            "sub-declarations excluded, dry-herb equivalence statements excluded, IU excluded"
-        ),
-        "authoritative_total_mg_per_capsule": authoritative_total,
         "capsules_per_serving": capsules,
         "capsule_size": str(capsule_size or "00"),
         "density_profile": str(density_profile or "standard").lower(),
-        "capsule": capsule["calculations"] if capsule else None,
-        "blends": [
+        "capsule_fill": capsule_fill,
+        "stoichiometry": [
             {
-                "line": entry["line"],
+                "salt": entry["salt"],
+                "theoretical_max_mg": entry["result"]["calculations"].get("theoretical_max_mg"),
+                "status": entry["result"]["status"],
+            }
+            for entry in stoichiometry_results
+        ],
+        "proprietary_blend": [
+            {
+                "line": _short_line(entry["line"]),
                 "ingredient_count": entry["ingredient_count"],
-                "bounds": entry["result"]["calculations"].get("bounds", []),
+                "bounds_max_mg": [bound["max_mg"] for bound in entry["result"]["calculations"].get("bounds", [])],
             }
             for entry in blend_results
         ],
-        "stoichiometry": [
-            {"salt": entry["salt"], "theoretical_max_mg": entry["result"]["calculations"].get("theoretical_max_mg"), "status": entry["result"]["status"]}
-            for entry in stoichiometry_results
+        "standardised_extracts": [
+            {
+                "extract_mg": entry["extract_mg"],
+                "percent": entry["percent"],
+                "marker_mg": entry["marker_mg"],
+            }
+            for entry in extract_results
         ],
-        "standardised_extracts": extract_results,
-        "findings": findings,
+        "counted_lines": [
+            {"line": _short_line(entry["line"]), "retained_mg": entry["retained_mg"]}
+            for entry in counted_lines
+        ],
+        "excluded_lines": [
+            {
+                "line": _short_line(entry["line"]),
+                "reason": entry["reason"],
+                "excluded_mg": entry["excluded_mg"],
+            }
+            for entry in excluded_lines
+        ],
     }
     extra: dict[str, Any] = {}
     if insufficient:
@@ -1331,17 +1379,14 @@ def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", densit
         sorted(ap_codes) or ["AP-M01"],
         calculations,
         [
-            "AP-M01: a_k <= W / k for a descending list of k ingredients in a proprietary blend.",
-            "AP-M02: fill window = capsule volume (mL) x bulk density (g/mL); size 0 = 0.68 mL, 00 = 0.95 mL, 000 = 1.37 mL.",
-            "AP-M03 / AP-M08: elemental share ceilings of the reference salts, ambiguous generic salt names return INSUFFICIENT_DATA, di-magnesium malate accepted up to 23% magnesium.",
+            "AP-M01: a_k <= W / k. AP-M02: window = capsule volume x bulk density; size 0/00/000 = 0.68/0.95/1.37 mL.",
         ],
         [
-            "The parser reads the printed text: a missing serving-size line or a missing percentage leaves the answer incomplete, and a dry-herb equivalence is never powder mass.",
-            "The counted mass is the sum of the printed physical masses, equivalence statements excluded; on a salt line only the compound mass counts.",
-            "IU is a biological activity unit, not a mass: it is kept in the parsed lines and excluded from the powder mass.",
+            "Printed text only: equivalence and IU are not powder mass; a light fill is legal.",
         ],
         verdict_class=verdict_class,
         advisory_notes=advisory_notes,
+        authoritative_total_mg_per_capsule=authoritative_total,
         **extra,
     )
 

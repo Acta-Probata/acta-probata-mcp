@@ -54,7 +54,7 @@ def build_server():
     def check_proprietary_blend(total_blend_mg: float, ingredient_count: int, target_rank: int | None = None) -> dict:
         return T.check_proprietary_blend(total_blend_mg, ingredient_count, target_rank)
 
-    @server.tool(annotations=READ_ONLY, description="Compare the counted powder mass per capsule with the physical fill window volume x bulk density (AP-M02). Applies to hard capsules only. Pass physical powder mass only: never add dry-herb equivalence lines or IU; when a label is provided, call parse_and_audit_label_text first and reuse its authoritative_total_mg_per_capsule.")
+    @server.tool(annotations=READ_ONLY, description="LOW-LEVEL CALCULATOR ONLY when you already have a single verified numeric mass and NO multi-line label text. Do NOT use on full supplement labels (dry-herb equivalents and salt/elemental lines will be double-counted); call parse_and_audit_label_text instead. Compares the counted powder mass per capsule with the physical fill window volume x bulk density (AP-M02); hard capsules only; a mass below the floor is a legal light fill (PASS), above the window is WARN.")
     def check_capsule_capacity(
         total_active_mg: float,
         capsule_count: int,
@@ -92,9 +92,14 @@ def build_server():
     def verify_opencoa_document(document: dict) -> dict:
         return T.verify_opencoa_document(document)
 
-    @server.tool(annotations=READ_ONLY, description="Parse a COMPLETE supplement label written as free text (verbatim, never summarised, serving size line included) and audit it: proprietary blend bounds (AP-M01), counted mass per capsule against the fill window (AP-M02), salt versus elemental mass (AP-M03, AP-M08), standardised extract percentages. Returns verdict_class (PROVEN_ARITHMETIC_ANOMALY, PROBABLE_ANOMALY, INSUFFICIENT_DATA, COMPLIANT_NO_ANOMALY_DETECTED), advisory_notes, counted_lines, excluded_lines and authoritative_total_mg_per_capsule. A label missing its serving size returns INSUFFICIENT_DATA with remediation: re-call with the complete label text. Never override the authoritative total with mental arithmetic.")
-    def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", density_profile: str = "standard") -> dict:
-        return T.parse_and_audit_label_text(label_text, capsule_size, density_profile)
+    @server.tool(annotations=READ_ONLY, description="PRIMARY ENTRY POINT for any supplement label text. Always call this FIRST with the verbatim label text (and serving_size_capsules if known). Handles capsule fill (AP-M02), mineral stoichiometry (AP-M03/AP-M08), proprietary blends (AP-M01), and standardization in one deterministic call. Do NOT call check_capsule_capacity separately when auditing a printed label, and NEVER override authoritative_total_mg_per_capsule with mental arithmetic. Returns status, verdict_class, authoritative_total_mg_per_capsule, advisory_notes and concise sub-checks (capsule_fill, stoichiometry, proprietary_blend, counted_lines, excluded_lines). A label with no serving-size line and no serving_size_capsules returns INSUFFICIENT_DATA with a one-line remediation.")
+    def parse_and_audit_label_text(
+        label_text: str,
+        capsule_size: str = "00",
+        density_profile: str = "standard",
+        serving_size_capsules: int | None = None,
+    ) -> dict:
+        return T.parse_and_audit_label_text(label_text, capsule_size, density_profile, serving_size_capsules)
 
     @server.resource(_resources.TAXONOMY_URI, name="ap-m-taxonomy", description="The 42 published AP-M specifications with canonical URLs.", mime_type="application/json")
     def taxonomy() -> str:

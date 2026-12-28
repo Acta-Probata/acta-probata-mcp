@@ -76,6 +76,7 @@ def test_call_tool_returns_a_json_payload_for_each_tool():
         assert isinstance(payload["advisory_notes"], list), name
         assert payload["ap_codes"], name
         assert payload["calculations"], name
+        assert list(payload)[:2] == ["status", "verdict_class"], name
         assert payload["evidence_basis"], name
         assert payload["limitations"], name
         assert payload["canonical_urls"], name
@@ -140,4 +141,35 @@ def test_web_protocol_and_cli_parity_for_the_truncation_guard():
     assert payload == direct
     assert payload["verdict_class"] == "INSUFFICIENT_DATA"
     assert payload["missing_fields"] == ["serving_size_or_unit_count"]
-    assert payload["calculations"]["authoritative_total_mg_per_capsule"] is None
+    assert payload["authoritative_total_mg_per_capsule"] is None
+
+
+def test_tool_descriptions_carry_the_entry_point_contract():
+    server = build_server()
+    tools = {tool.name: tool for tool in _run(server.list_tools())}
+    parse = tools["parse_and_audit_label_text"]
+    assert parse.description.startswith("PRIMARY ENTRY POINT for any supplement label text.")
+    assert "Do NOT call check_capsule_capacity separately" in parse.description
+    assert "NEVER override authoritative_total_mg_per_capsule with mental arithmetic" in parse.description
+    capsule = tools["check_capsule_capacity"]
+    assert capsule.description.startswith("LOW-LEVEL CALCULATOR ONLY")
+    assert "call parse_and_audit_label_text instead" in capsule.description
+    assert "serving_size_capsules" in parse.inputSchema["properties"]
+
+    from acta_probata_mcp.tools import check_capsule_capacity as capsule_fn
+    from acta_probata_mcp.tools import parse_and_audit_label_text as parse_fn
+
+    parse_doc = " ".join((parse_fn.__doc__ or "").split())
+    capsule_doc = " ".join((capsule_fn.__doc__ or "").split())
+    assert parse_doc.startswith(
+        "PRIMARY ENTRY POINT for any supplement label text. Always call this FIRST with the verbatim label text "
+        "(and serving_size_capsules if known). Handles capsule fill (AP-M02), mineral stoichiometry "
+        "(AP-M03/AP-M08), proprietary blends (AP-M01), and standardization in one deterministic call. Do NOT call "
+        "check_capsule_capacity separately when auditing a printed label, and NEVER override "
+        "authoritative_total_mg_per_capsule with mental arithmetic."
+    )
+    assert capsule_doc.startswith(
+        "LOW-LEVEL CALCULATOR ONLY when you already have a single verified numeric mass and NO multi-line label "
+        "text. Do NOT use on full supplement labels (dry-herb equivalents and salt/elemental lines will be "
+        "double-counted); call parse_and_audit_label_text instead."
+    )

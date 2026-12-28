@@ -93,15 +93,19 @@ physical breach), `PROBABLE_ANOMALY` (conditional alert needing a complementary 
 `INSUFFICIENT_DATA` (missing, truncated or ambiguous data) and `COMPLIANT_NO_ANOMALY_DETECTED` (no
 documentary anomaly on the provided inputs).
 
-`parse_and_audit_label_text` must be called first with the complete, verbatim label text (serving
-size line and every printed ingredient line, never a summary). It returns `counted_lines`,
-`excluded_lines` (each with `dry_herb_equivalence_not_physical_mass`, `iu_or_trace_unit` or
-`elemental_sub_declaration_already_counted_in_salt`), `counted_mass_source` and
-`authoritative_total_mg_per_capsule`. Never add `equivalent to` / `dry herb equivalent` lines in
-`check_capsule_capacity`, and never override the authoritative total or a
+`parse_and_audit_label_text` is the primary entry point and must be called first with the complete,
+verbatim label text (serving size line and every printed ingredient line, never a summary); when the
+serving-size line is absent, pass `serving_size_capsules` as an integer. The payload opens with the
+decisive keys in order: `status`, `verdict_class`, `authoritative_total_mg_per_capsule`,
+`advisory_notes`, then `calculations` with the concise sub-checks `capsule_fill`, `stoichiometry`,
+`proprietary_blend`, `counted_lines` and `excluded_lines` (each excluded line carries
+`dry_herb_equivalence`, `iu_or_trace_unit` or `elemental_sub_declaration`). A mass below the fill
+window is a legal light fill and reads `Within physical capacity (light fill; not an AP-M02 overload
+breach)`. Never add `equivalent to` / `dry herb equivalent` lines in `check_capsule_capacity`, never
+call it on a full label, and never override the authoritative total or a
 `COMPLIANT_NO_ANOMALY_DETECTED` verdict with mental arithmetic; if the tool returns
-`INSUFFICIENT_DATA`, re-call it with the complete label text or conclude that the evidence is
-insufficient.
+`INSUFFICIENT_DATA`, pass `serving_size_capsules` or include the serving-size line, or conclude that
+the evidence is insufficient.
 
 ## Resources
 

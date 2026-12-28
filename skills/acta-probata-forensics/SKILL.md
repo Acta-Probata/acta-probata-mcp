@@ -18,10 +18,10 @@ specifications it rests on, the calculation it performed, its primary sources an
 
 | The user gives you | Call | Read the status as |
 | --- | --- | --- |
-| A whole label printed as free text | `parse_and_audit_label_text` | Call it FIRST with the complete verbatim label text (serving size line and every ingredient line, never a summary). Returns counted_lines, excluded_lines, authoritative_total_mg_per_capsule, verdict_class. Counted powder mass per capsule against the fill window (AP-M02), proprietary blend bounds (AP-M01), salt versus elemental mass (AP-M03, AP-M08), standardised extract percentages; equivalence statements and IU are not powder mass |
+| A whole label printed as free text | `parse_and_audit_label_text` | PRIMARY ENTRY POINT: call it FIRST with the complete verbatim label text (serving size line and every ingredient line, never a summary), and pass `serving_size_capsules` when the serving line is missing. The payload opens with `status`, `verdict_class`, `authoritative_total_mg_per_capsule`, `advisory_notes`, then the concise sub-checks `capsule_fill`, `stoichiometry`, `proprietary_blend`, `counted_lines`, `excluded_lines`. Covers AP-M02, AP-M01, AP-M03/AP-M08 and standardised extracts in one call; equivalence statements and IU are not powder mass. Do NOT call `check_capsule_capacity` separately on a printed label |
 | A label line "Magnesium bisglycinate 1000 mg providing 141 mg elemental magnesium" | `check_stoichiometry` | `WARN` means the ratio is arithmetically impossible for that salt; a rounded value inside the 15% tolerance is `PASS` with an `advisory_notes` entry; an ambiguous generic salt name such as `magnesium malate` whose ratio matches another commercial form returns `INSUFFICIENT_DATA` with `human_review_required` true and reason `AMBIGUOUS_SALT_HYDRATION_OR_GRADE` |
 | A proprietary blend of W mg with N ingredients | `check_proprietary_blend` | The bound `a_k <= W / k`; an `INFO`, never an accusation |
-| A capsule serving of X mg in N capsules | `check_capsule_capacity` | `WARN` above the fill window of the stated size and density; the assumptions are printed back. Never add dry-herb `equivalent to` lines or IU to the mass; with a label, reuse `authoritative_total_mg_per_capsule` from `parse_and_audit_label_text` |
+| A single verified numeric mass in N capsules, no label text | `check_capsule_capacity` | LOW-LEVEL CALCULATOR ONLY: do not use it on a full label (dry-herb equivalents and salt/elemental lines would be double-counted); call `parse_and_audit_label_text` instead. `WARN` above the fill window of the stated size and density, `PASS` below it (a light fill is legal), the assumptions are printed back |
 | A heavy metal result, a LOQ and a serving mass | `check_heavy_metals_loq` | `E = concentration x serving` against Prop 65, USP <2232> and EU caps; `< LOQ` above a benchmark is unverifiable, not compliant |
 | An ingredient name, a dose, a population | `check_eu_regulatory_status` | Union novel food ceiling, data protection, Annex III, national vigilance |
 | A list of products taken together | `audit_micronutrient_stack` | Cumulative daily amounts, duplicates, upper levels, national hierarchy, interactions. Vitamin A is preformed retinol only; beta-carotene is a separate nutrient (no EFSA UL, never counted against the retinol UL or the Swiss retinol bar, mg or µg only, IU refused with UNCONVERTIBLE_UNIT); a generic "Vitamin A" in IU is read as retinol and carries an explicit assumption |
@@ -32,9 +32,9 @@ specifications it rests on, the calculation it performed, its primary sources an
 1. Read the document first. Collect the declared mass, the unit, the serving count and the salt or the
    substance form. Do not guess a missing value: ask for it.
 2. When a label is provided, call `parse_and_audit_label_text` first with the complete, verbatim text
-   (never a summarised or truncated label). If it returns `INSUFFICIENT_DATA`, re-call it with the
-   complete label text including serving size and all printed ingredient lines, or conclude that the
-   evidence is insufficient. Never override `authoritative_total_mg_per_capsule` or a
+   (never a summarised or truncated label). If it returns `INSUFFICIENT_DATA` for a missing serving-size
+   line, re-call it with the printed serving line or with `serving_size_capsules` (integer), or conclude
+   that the evidence is insufficient. Never override `authoritative_total_mg_per_capsule` or a
    `COMPLIANT_NO_ANOMALY_DETECTED` verdict with mental arithmetic, and never add `equivalent to` /
    `dry herb equivalent` lines in `check_capsule_capacity`.
 3. Call the specialised tool when a single rule is at stake, then read `calculations` and quote the arithmetic in the answer.

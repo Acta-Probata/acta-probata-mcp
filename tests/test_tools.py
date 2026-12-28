@@ -1,4 +1,6 @@
 
+import json
+
 import pytest
 
 from acta_probata_mcp.constants import GENERIC_VITAMIN_A_IU_NOTE
@@ -435,9 +437,9 @@ def test_label_parser_counts_powder_mass_without_equivalence_or_iu_double_count(
     # equivalence line and the IU value are not powder mass, the elemental 82.5 mg is not counted twice
     assert counts["counted_powder_mg"] == 2485.025
     assert counts["capsules_per_serving"] == 2
-    assert counts["capsule"]["mg_per_capsule"] == 1242.5
-    assert counts["capsule"]["window_max_mg"] == 760.0
-    assert any(finding["rule"] == "capsule_fill" and finding["status"] == "WARN" for finding in counts["findings"])
+    assert counts["capsule_fill"]["mg_per_capsule"] == 1242.5
+    assert counts["capsule_fill"]["window_max_mg"] == 760.0
+    assert counts["capsule_fill"]["status"] == "WARN"
 
 
 def test_label_parser_reads_salt_pair_and_keeps_the_malate_exception():
@@ -466,16 +468,16 @@ def test_label_parser_reports_standardised_extracts_and_blend_bounds():
     extract = result["calculations"]["standardised_extracts"][0]
     assert extract["percent"] == 20.0
     assert extract["marker_mg"] == 200.0
-    blend = result["calculations"]["blends"][0]
+    blend = result["calculations"]["proprietary_blend"][0]
     assert blend["ingredient_count"] == 3
-    assert blend["bounds"][0]["max_mg"] == 900.0
-    assert blend["bounds"][-1]["max_mg"] == 300.0
+    assert blend["bounds_max_mg"][0] == 900.0
+    assert blend["bounds_max_mg"][-1] == 300.0
 
 
 def test_label_parser_handles_a_clean_capsule_as_pass_and_an_empty_text_as_invalid():
     clean = parse_and_audit_label_text("Serving size: 2 capsules\nMagnesium bisglycinate 600 mg (providing 84.6 mg elemental magnesium)")
     assert clean["status"] in ("PASS", "INFO")
-    assert clean["calculations"]["capsule"]["mg_per_capsule"] == 300.0
+    assert clean["calculations"]["capsule_fill"]["mg_per_capsule"] == 300.0
 
     empty = parse_and_audit_label_text("   ")
     assert empty["status"] == "INVALID"
@@ -485,7 +487,7 @@ def test_label_parser_handles_a_clean_capsule_as_pass_and_an_empty_text_as_inval
 def test_label_parser_handles_a_powder_serving_without_capsule_window():
     powder = parse_and_audit_label_text("Serving size: 1 scoop\nSpirulina 2000 mg\nChlorella 1500 mg")
     assert powder["calculations"]["counted_powder_mg"] == 3500.0
-    capsule = powder["calculations"].get("capsule") or {}
+    capsule = powder["calculations"].get("capsule_fill") or {}
     assert capsule.get("dosage_form") == "powder"
 
 
@@ -494,8 +496,7 @@ def test_label_parser_handles_a_powder_serving_without_capsule_window():
 # ---------------------------------------------------------------------------
 
 REMEDIATION = (
-    "Re-call parse_and_audit_label_text with the complete, verbatim label text including serving size "
-    "and all printed ingredient lines."
+    "Pass serving_size_capsules (integer) or include the verbatim 'Serving size: N capsule(s)' line in label_text."
 )
 
 
@@ -510,8 +511,7 @@ def test_truncated_label_without_serving_size_is_insufficient_data_not_pass_or_w
     assert truncated["missing_fields"] == ["serving_size_or_unit_count"]
     assert truncated["remediation"] == REMEDIATION
     assert truncated["human_review_required"] is True
-    assert truncated["calculations"]["findings"] == []
-    assert truncated["calculations"]["capsule"] is None
+    assert truncated["calculations"]["capsule_fill"] is None
 
 
 def test_label_without_any_usable_ingredient_line_is_insufficient_data():
@@ -531,10 +531,8 @@ def test_rounding_advisory_does_not_degrade_a_compliant_label_below_pass():
     assert result["status"] == "PASS"
     assert result["verdict_class"] == "COMPLIANT_NO_ANOMALY_DETECTED"
     assert result["advisory_notes"]
-    assert all(finding["status"] != "INFO" for finding in result["calculations"]["findings"])
-    assert result["calculations"]["capsule"]["mg_per_capsule"] == 500.0
-    capsule_finding = next(f for f in result["calculations"]["findings"] if f["rule"] == "capsule_fill")
-    assert capsule_finding["status"] == "PASS"
+    assert result["calculations"]["capsule_fill"]["mg_per_capsule"] == 500.0
+    assert result["calculations"]["capsule_fill"]["status"] == "PASS"
 
 
 def test_ambiguous_salt_alias_in_a_label_returns_insufficient_data():
@@ -552,18 +550,13 @@ def test_ambiguous_salt_alias_in_a_label_returns_insufficient_data():
 def test_counted_and_excluded_lines_make_the_arithmetic_auditable():
     result = parse_and_audit_label_text(LABEL)
     counts = result["calculations"]
-    assert counts["counted_mass_source"].startswith("sum of printed physical masses")
     assert [entry["retained_mg"] for entry in counts["counted_lines"]] == [585.0, 900.0, 1000.0, 0.025]
-    assert counts["authoritative_total_mg_per_capsule"] == round(2485.025 / 2, 3)
+    assert result["authoritative_total_mg_per_capsule"] == round(2485.025 / 2, 3)
     reasons = {entry["reason"] for entry in counts["excluded_lines"]}
-    assert reasons == {
-        "dry_herb_equivalence_not_physical_mass",
-        "iu_or_trace_unit",
-        "elemental_sub_declaration_already_counted_in_salt",
-    }
-    dry = next(entry for entry in counts["excluded_lines"] if entry["reason"] == "dry_herb_equivalence_not_physical_mass")
+    assert reasons == {"dry_herb_equivalence", "iu_or_trace_unit", "elemental_sub_declaration"}
+    dry = next(entry for entry in counts["excluded_lines"] if entry["reason"] == "dry_herb_equivalence")
     assert dry["excluded_mg"] == 550.0
-    elemental = next(entry for entry in counts["excluded_lines"] if entry["reason"] == "elemental_sub_declaration_already_counted_in_salt")
+    elemental = next(entry for entry in counts["excluded_lines"] if entry["reason"] == "elemental_sub_declaration")
     assert elemental["excluded_mg"] == 82.5
 
 
@@ -645,3 +638,67 @@ def test_beta_carotene_accepts_mg_and_micrograms():
     calc = audit_micronutrient_stack([{"name": "Beta-carotene", "dose": 500, "unit": "ug"}])["calculations"]
     assert calc["totals"]["beta_carotene"] == pytest.approx(0.5)
     assert calc["validation_errors"] == []
+
+
+# ---------------------------------------------------------------------------
+# v1.2.0 corrective interface: compact verdict-first payload, neutral light fill,
+# explicit serving_size_capsules
+# ---------------------------------------------------------------------------
+
+STANDARD_LABEL = """Serving size: 4 capsule(s) (two-piece hard capsule, size 00).
+Ingredient 1: Magnesium bisglycinate 1010 mg (providing 142.4 mg elemental magnesium).
+Ingredient 2: Botanical extract standardised to 5% marker, 750 mg.
+Ingredient 3: Botanical extract 10:1 (equiv. to 600 mg dry root) 250 mg.
+Ingredient 4: Vitamin D3 50 ug (2,000 IU)."""
+
+
+def test_parse_output_is_compact_and_verdict_first():
+    result = parse_and_audit_label_text(LABEL)
+    assert list(result)[:4] == [
+        "status",
+        "verdict_class",
+        "authoritative_total_mg_per_capsule",
+        "advisory_notes",
+    ]
+    assert len(json.dumps(result, ensure_ascii=False)) < 2000
+    standard = parse_and_audit_label_text(STANDARD_LABEL)
+    assert len(json.dumps(standard, ensure_ascii=False)) < 1800
+    assert json.dumps(standard, ensure_ascii=False).startswith('{"status": ')
+    assert "verdict_class" in json.dumps(standard, ensure_ascii=False)[:200]
+
+
+def test_serving_size_capsules_parameter_clears_the_truncation_guard():
+    body = (
+        "Ingredient 1: Magnesium bisglycinate 220 mg (providing 31.0 mg elemental magnesium)\n"
+        "Ingredient 2: Botanical extract 230 mg"
+    )
+    missing = parse_and_audit_label_text(body)
+    assert missing["status"] == "INSUFFICIENT_DATA"
+    assert missing["remediation"] == REMEDIATION
+
+    supplied = parse_and_audit_label_text(body, serving_size_capsules=2)
+    assert supplied["status"] in ("PASS", "INFO")
+    assert supplied["calculations"]["capsules_per_serving"] == 2
+    assert supplied["authoritative_total_mg_per_capsule"] == round(450.0 / 2, 3)
+    assert supplied["calculations"]["capsule_fill"]["status"] in ("PASS", "INFO")
+
+    # a non-positive count never clears the guard
+    assert parse_and_audit_label_text(body, serving_size_capsules=0)["status"] == "INSUFFICIENT_DATA"
+    assert parse_and_audit_label_text(body, serving_size_capsules=-3)["status"] == "INSUFFICIENT_DATA"
+
+    # the printed serving line keeps priority over the parameter
+    printed = parse_and_audit_label_text("Serving size: 3 capsules\n" + body, serving_size_capsules=9)
+    assert printed["calculations"]["capsules_per_serving"] == 3
+
+
+def test_light_fill_is_worded_neutrally_and_never_reads_as_an_overload():
+    result = parse_and_audit_label_text(STANDARD_LABEL)
+    fill = result["calculations"]["capsule_fill"]
+    assert fill["status"] == "PASS"
+    assert result["status"] == "PASS"
+    assert "below the fill window floor" not in json.dumps(result, ensure_ascii=False)
+    assert fill["reading"].endswith("Within physical capacity (light fill; not an AP-M02 overload breach).")
+
+    direct = check_capsule_capacity(400.0, 4, "hard_capsule", "00")
+    assert direct["status"] == "PASS"
+    assert "Within physical capacity (light fill; not an AP-M02 overload breach)." in direct["calculations"]["reading"]
