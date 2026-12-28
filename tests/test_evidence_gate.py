@@ -46,9 +46,9 @@ def expected_guidance(vector, level, result=None):
     return base
 
 
-def test_the_fixture_holds_fifty_two_vectors_with_balanced_classes():
-    assert len(VECTORS) == 52
-    expected = {"E0_ANOMALY_FLAGGED": 15, "E1_INSUFFICIENT_EVIDENCE": 9, "E2_PARTIALLY_DOCUMENTED": 10, "E3_DOCUMENTARY_VERIFIED": 18}
+def test_the_fixture_holds_fifty_six_vectors_with_balanced_classes():
+    assert len(VECTORS) == 56
+    expected = {"E0_ANOMALY_FLAGGED": 16, "E1_INSUFFICIENT_EVIDENCE": 9, "E2_PARTIALLY_DOCUMENTED": 11, "E3_DOCUMENTARY_VERIFIED": 20}
     for level in LEVELS:
         assert sum(1 for vector in VECTORS if vector["expected"] == level) == expected[level], level
 
@@ -126,6 +126,34 @@ def test_cross_check_and_french_wording_vectors():
     assert suffix_lead["evidence_level"] == "E0_ANOMALY_FLAGGED"
     assert suffix_lead["triggered_specs"] == ["AP-M05"]
     assert "binding_eu_law" in suffix_lead["summary"]["authority_tiers_triggered"]
+    endorsement = run(by_id["E0-16"])
+    assert endorsement["evidence_level"] == "E0_ANOMALY_FLAGGED"
+    assert endorsement["triggered_specs"] == ["AP-M24"]
+    assert endorsement["summary"]["authority_tiers_triggered"] == ["binding_eu_law"]
+    halo_coa = run(by_id["E3-19"])
+    assert halo_coa["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert "authority_halo_unverified" in halo_coa["advisory_notes"]
+    halo_no_coa = run(by_id["E2-11"])
+    assert halo_no_coa["evidence_level"] == "E2_PARTIALLY_DOCUMENTED"
+    assert "authority_halo_unverified" in halo_no_coa["advisory_notes"]
+    disclaimer = run(by_id["E3-20"])
+    assert disclaimer["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert disclaimer["advisory_notes"] == [] and disclaimer["triggered_specs"] == []
+
+
+def test_health_claim_tool_flags_article_12c_practitioner_endorsement():
+    result = T.check_eu_health_claim("Cardiologist-recommended to lower cholesterol")
+    assert result["status"] == "WARN"
+    assert result["verdict_class"] == "PROVEN_ARITHMETIC_ANOMALY"
+    assert "AP-M24" in result["ap_codes"]
+    assert result["authority_tier"] == "binding_eu_law"
+    assert result["claim_detectors"]["practitioner_endorsement"] is True
+    assert any("1924/2006" in note and "12(c)" in note for note in result["advisory_notes"])
+    halo = T.check_eu_health_claim("Doctor-formulated with Harvard & MIT researchers")
+    assert halo["claim_detectors"]["authority_halo"] is True
+    assert any("authority_halo_unverified" in note for note in halo["advisory_notes"])
+    clean = T.check_eu_health_claim("Consult your doctor or physician before use")
+    assert clean["claim_detectors"] == {"practitioner_endorsement": False, "authority_halo": False, "health_claim_words": False}
 
 
 def test_mcp_tool_order_and_primitive_schema():

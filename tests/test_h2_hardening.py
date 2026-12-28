@@ -315,7 +315,8 @@ def test_health_claim_register_is_lazy_loaded():
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr[-300:]
     before, after = json.loads(proc.stdout)
-    assert after == before + 1
+    # the register is read lazily on first use; parser_rules (claim detectors) may be cached alongside it
+    assert 1 <= after - before <= 2
 
 
 def test_beta_nmn_date_guard_uses_an_explicit_reference_date():

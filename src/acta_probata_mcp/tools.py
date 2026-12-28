@@ -1902,6 +1902,50 @@ def _trim_list_to_budget(payload: dict, key: str, max_chars: int = 1860) -> dict
     return payload
 
 
+_CLAIM_DETECTORS: dict | None = None
+
+
+def _claim_regex_block() -> dict:
+    global _CLAIM_DETECTORS
+    if _CLAIM_DETECTORS is None:
+        block = (_core.parser_rules() or {}).get("claim_detectors") or {}
+        _CLAIM_DETECTORS = {
+            "practitioner": [re.compile(pattern, re.IGNORECASE) for pattern in (block.get("practitioner_endorsement") or [])],
+            "halo": [re.compile(pattern, re.IGNORECASE) for pattern in (block.get("authority_halo") or [])],
+            "exempt": re.compile("|".join(block.get("disclaimer_exempt") or []) or "(?!x)x", re.IGNORECASE),
+            "health": re.compile(block.get("health_claim_words") or "(?!x)x", re.IGNORECASE),
+        }
+    return _CLAIM_DETECTORS
+
+
+_CLAIM_ANCHORS = (
+    "recommend", "endors", "trusted", "recommand", "valid", "empfohlen", "formulat", "formul", "developed by",
+    "harvard", "mit", "stanford", "oxford", "cambridge", "yale", "johns hopkins", "mayo clinic", "nobel", "advisory",
+)
+
+
+def claim_signals(text: str | None) -> dict:
+    """Regulation (EC) No 1924/2006 Article 12(c) practitioner endorsements and institutional authority halo.
+
+    Legal and medical disclaimers (consult your doctor, ask a doctor, under medical supervision) are stripped
+    before any match, so a standard precaution never becomes an endorsement. A literal anchor prefilter keeps
+    the cost linear on 20 kB payloads that carry no claim vocabulary at all.
+    """
+    raw = str(text or "")
+    low = raw.lower()
+    if not any(anchor in low for anchor in _CLAIM_ANCHORS):
+        return {"practitioner_endorsement": False, "authority_halo": False, "health_claim_words": False}
+    block = _claim_regex_block()
+    body = block["exempt"].sub(" ", raw)
+    practitioner = any(rx.search(body) for rx in block["practitioner"])
+    halo = any(rx.search(body) for rx in block["halo"])
+    return {
+        "practitioner_endorsement": practitioner,
+        "authority_halo": halo,
+        "health_claim_words": bool(practitioner and block["health"].search(body)),
+    }
+
+
 def check_eu_health_claim(query: str, max_results: int = 8) -> dict:
     """Search the EU register of rejected health claims (2 067 entries from Regulation (EC) No 1924/2006).
 
@@ -1937,19 +1981,40 @@ def check_eu_health_claim(query: str, max_results: int = 8) -> dict:
         }
         for claim in matches[:limit]
     ]
+    detector = claim_signals(text)
+    ap_codes = ["AP-M18"]
+    status = "WARN" if total else "INFO"
+    verdict_class = "PROBABLE_ANOMALY" if total else "COMPLIANT_NO_ANOMALY_DETECTED"
+    notes = [
+        "A matching entry is a rejected health claim wording, not a product prohibition; the absence of a "
+        "match is NOT an authorisation."
+    ]
+    authority_tier = None
+    if detector["practitioner_endorsement"]:
+        ap_codes.append("AP-M24")
+        status = "WARN"
+        verdict_class = "PROVEN_ARITHMETIC_ANOMALY"
+        authority_tier = "binding_eu_law"
+        notes.insert(0, "PROHIBITED_PRACTITIONER_ENDORSEMENT: Regulation (EC) No 1924/2006, Article 12(c) "
+                        "prohibits health claims that make reference to recommendations of individual doctors or "
+                        "health professionals.")
+    if detector["authority_halo"]:
+        notes.append("authority_halo_unverified: institutional or medical prestige is not analytical evidence of "
+                     "the finished product; FTC 16 CFR Part 255 (255.3 to 255.5) requires disclosure of material "
+                     "connections and Regulation (EC) No 1924/2006, Article 12(c) prohibits individual practitioner "
+                     "recommendations in health claims.")
     payload = _result(
-        "WARN" if total else "INFO",
-        ["AP-M18"],
+        status,
+        ap_codes,
         {"register_size": len(claims), "matches": total, "query": text[:80]},
         ["Register of rejected health claims under Regulation (EC) No 1924/2006 (2 067 entries)."],
         ["Offline snapshot of the Commission rejection register; the live register prevails."],
-        verdict_class="PROBABLE_ANOMALY" if total else "COMPLIANT_NO_ANOMALY_DETECTED",
-        advisory_notes=[
-            "A matching entry is a rejected health claim wording, not a product prohibition; the absence of a "
-            "match is NOT an authorisation."
-        ],
+        verdict_class=verdict_class,
+        advisory_notes=notes,
         total_rejections=total,
         claims=rows,
+        claim_detectors={key: detector[key] for key in ("practitioner_endorsement", "authority_halo", "health_claim_words")},
+        authority_tier=authority_tier,
     )
     return _enforce_payload_budget(_trim_list_to_budget(payload, "claims", 1860), max_chars=1860)
 
@@ -3010,7 +3075,19 @@ def evaluate_evidence_readiness(
             missing.add("complete_declared_actives_potency_assay")
             notes.append("uncovered_declared_actives:" + ",".join(sorted(uncovered)))
 
+    _claim_source = "\n".join(str(part) for part in (raw_submission, clean_label, clean_coa) if part)
+    _claims = claim_signals(_claim_source)
+    _claim_hit = bool(_claims["practitioner_endorsement"] and _claims["health_claim_words"])
+    if _claim_hit:
+        e0.append("eu_1924_2006_art12c_practitioner_endorsement")
+        specs.add("AP-M24")
+    if _claims["authority_halo"] or (_claims["practitioner_endorsement"] and not _claim_hit):
+        if "authority_halo_unverified" not in notes:
+            notes.append("authority_halo_unverified")
+
     tiers: set = set()
+    if _claim_hit:
+        tiers.add("binding_eu_law")
     if "efsa_ul_exceedance_advisory" in notes:
         tiers.add("scientific_efsa_ul")
     if label is not None:
