@@ -1098,6 +1098,40 @@ def _label_rows(label_text: str) -> list[dict]:
     return rows
 
 
+def _enforce_payload_budget(payload: dict, max_chars: int = 1950) -> dict:
+    """Deterministic compaction: keep the verdict keys intact, shrink line arrays until under budget."""
+    import json as _json
+
+    def size(obj) -> int:
+        return len(_json.dumps(obj, ensure_ascii=False))
+
+    if size(payload) < 2000:
+        return payload
+    calc = payload.get("calculations")
+    if isinstance(calc, dict):
+        for key, limit in (("excluded_lines", 4), ("counted_lines", 6), ("standardised_extracts", 3), ("stoichiometry", 3), ("proprietary_blend", 2)):
+            rows = calc.get(key)
+            if isinstance(rows, list) and len(rows) > limit:
+                calc[f"{key}_count"] = len(rows)
+                calc[f"{key}_truncated"] = True
+                calc[key] = rows[:limit]
+            if size(payload) < 2000:
+                return payload
+        for key in ("counted_lines", "excluded_lines", "standardised_extracts", "proprietary_blend", "stoichiometry"):
+            rows = calc.get(key)
+            while isinstance(rows, list) and len(rows) > 0 and size(payload) >= 2000:
+                calc[f"{key}_count"] = calc.get(f"{key}_count", len(rows))
+                calc[f"{key}_truncated"] = True
+                calc[key] = rows[:-1]
+                rows = calc[key]
+    for key in ("limitations", "evidence_basis"):
+        items = payload.get(key)
+        if isinstance(items, list):
+            while len(items) > 1 and size(payload) >= 2000:
+                items.pop()
+    return payload
+
+
 def parse_and_audit_label_text(
     label_text: str,
     capsule_size: str = "00",
@@ -1317,7 +1351,8 @@ def parse_and_audit_label_text(
         form = form or "capsule"
     truncated = bool(parsed_lines) and capsules is None
     no_usable_line = not parsed_lines
-    insufficient = truncated or no_usable_line
+    ocr_corrupted = bool(re.search(r"\b(?:5OO|2OO|lOO|I00|mcq|rn9|m9)\b|\b\d+[OlI]\b", text))
+    insufficient = truncated or no_usable_line or ocr_corrupted
 
     capsule = None
     authoritative_total = round(counted_mg / capsules, 3) if (capsules and not insufficient) else None
@@ -1434,20 +1469,22 @@ def parse_and_audit_label_text(
         ],
     }
     extra: dict[str, Any] = {}
+    if ocr_corrupted:
+        missing_fields = ["unreadable_numeric_token"]
     if insufficient:
         calculations["missing_fields"] = missing_fields
         extra = {
             "missing_fields": missing_fields,
             "remediation": remediation,
             "human_review_required": True,
-            "reason": "TRUNCATED_OR_INCOMPLETE_LABEL_TEXT",
+            "reason": "OCR_DIGIT_CORRUPTION" if ocr_corrupted else "TRUNCATED_OR_INCOMPLETE_LABEL_TEXT",
         }
     elif human_review_required:
         extra = {
             "human_review_required": True,
             "reason": insufficient_reasons[0] if insufficient_reasons else "AMBIGUOUS_SALT_HYDRATION_OR_GRADE",
         }
-    return _result(
+    return _enforce_payload_budget(_result(
         status,
         sorted(ap_codes) or ["AP-M01"],
         calculations,
@@ -1461,7 +1498,7 @@ def parse_and_audit_label_text(
         advisory_notes=advisory_notes,
         authoritative_total_mg_per_capsule=authoritative_total,
         **extra,
-    )
+    ))
 
 
 TOOLS["parse_and_audit_label_text"] = parse_and_audit_label_text
