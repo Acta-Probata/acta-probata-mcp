@@ -23,19 +23,32 @@ GUIDANCE = {
 }
 
 
+OPENCOA_SUFFIX = " A validated OpenCOA v1.0 document is a complete structured ISO/IEC 17025 certificate of analysis."
+
+
 def run(vector):
     return T.evaluate_evidence_readiness(
-        label_text=vector["label_text"],
-        coa_text=vector["coa_text"],
-        opencoa_json=vector["opencoa_json"],
-        daily_serving_g=vector["daily_serving_g"],
-        reference_date=vector["reference_date"],
+        label_text=vector.get("label_text"),
+        coa_text=vector.get("coa_text"),
+        opencoa_json=vector.get("opencoa_json"),
+        daily_serving_g=vector.get("daily_serving_g"),
+        reference_date=vector.get("reference_date"),
+        raw_submission=vector.get("raw_submission"),
     )
 
 
-def test_the_fixture_holds_thirty_six_vectors_with_balanced_classes():
-    assert len(VECTORS) == 36
-    expected = {"E0_ANOMALY_FLAGGED": 10, "E1_INSUFFICIENT_EVIDENCE": 8, "E2_PARTIALLY_DOCUMENTED": 8, "E3_DOCUMENTARY_VERIFIED": 10}
+def expected_guidance(vector, level, result=None):
+    base = GUIDANCE[level]
+    basis = ((result or {}).get("summary") or {}).get("certificate_basis")
+    structured = bool(vector.get("opencoa_json")) or basis in ("opencoa_v1_structured_iso17025_coa", "text_and_opencoa")
+    if level == "E3_DOCUMENTARY_VERIFIED" and structured:
+        return base + OPENCOA_SUFFIX
+    return base
+
+
+def test_the_fixture_holds_forty_vectors_with_balanced_classes():
+    assert len(VECTORS) == 40
+    expected = {"E0_ANOMALY_FLAGGED": 12, "E1_INSUFFICIENT_EVIDENCE": 8, "E2_PARTIALLY_DOCUMENTED": 8, "E3_DOCUMENTARY_VERIFIED": 12}
     for level in LEVELS:
         assert sum(1 for vector in VECTORS if vector["expected"] == level) == expected[level], level
 
@@ -58,7 +71,37 @@ def test_cross_check_and_french_wording_vectors():
     assert synonym["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
     assert synonym["anomaly_detected"] is False and synonym["all_documentary_checks_passed"] is True
     assert run(by_id["E3-10"])["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert run(by_id["E0-11"])["triggered_specs"] == ["AP-M04"]
+    assert run(by_id["E0-12"])["evidence_level"] == "E0_ANOMALY_FLAGGED"
+    guard = run(by_id["E3-11"])
+    assert guard["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert guard["summary"]["certificate_basis"] == "opencoa_v1_structured_iso17025_coa"
+    raw = run(by_id["E3-12"])
+    assert raw["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert raw["summary"]["reference_date"] == "2027-01-04"
+    assert raw["summary"]["daily_serving_g_used"] == 1.2
+    assert raw["summary"]["certificate_basis"] == "opencoa_v1_structured_iso17025_coa"
+    assert "structured ISO/IEC 17025 certificate of analysis" in raw["ai_guidance"]
     assert "AP-M11" in run(by_id["E0-10"])["triggered_specs"]
+
+
+def test_raw_submission_accepts_a_dict_opencoa_and_strips_audit_lines():
+    import json as _json
+    doc = _json.loads([v for v in VECTORS if v["id"] == "E3-12"][0]["raw_submission"].split("Beta-NMN 250 mg\nOther ingredients: rice flour\n")[1])
+    result = T.evaluate_evidence_readiness(label_text="Serving size: 1 capsule\nBeta-NMN 250 mg", opencoa_json=doc,
+                                           reference_date="2027-01-04")
+    assert result["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert result["summary"]["certificate_basis"] == "opencoa_v1_structured_iso17025_coa"
+
+
+def test_efsa_ul_exceedance_is_advisory_only():
+    result = T.evaluate_evidence_readiness(label_text="Serving size: 1 capsule\nVitamin B6 20 mg",
+                                           coa_text="Certificate of analysis — finished product, lot FIN-1, tested 2026-12-01, ISO/IEC 17025 ILAC-MRA\n"
+                                                    "Assay: HPLC Vitamin B6 99.0%\nLead (Pb) 0.02 mg/kg, cadmium (Cd) 0.01 mg/kg, mercury (Hg) 0.002 mg/kg, arsenic (As) 0.02 mg/kg\n"
+                                                    "Microbiology Ph. Eur. 5.1.4: total aerobic count 1.0E+03 CFU/g, yeast and mould 10 CFU/g, Salmonella absent in 25 g",
+                                           daily_serving_g=1.0)
+    assert "efsa_ul_exceedance_advisory" in result["advisory_notes"]
+    assert result["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
 
 
 def test_opencoa_only_reads_lot_and_date_without_false_missing():
@@ -84,7 +127,7 @@ def test_vector_reaches_its_expected_state(vector):
     result = run(vector)
     level = vector["expected"]
     assert result["evidence_level"] == level, (vector["id"], result["evidence_level"], result["triggered_specs"])
-    assert result["ai_guidance"] == GUIDANCE[level]
+    assert result["ai_guidance"] == expected_guidance(vector, level, result), vector["id"]
     assert result["triggered_specs"] == sorted(result["triggered_specs"])
     assert result["missing_artifacts"] == sorted(result["missing_artifacts"])
     if level == "E3_DOCUMENTARY_VERIFIED":

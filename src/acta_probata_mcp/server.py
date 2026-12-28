@@ -109,11 +109,12 @@ def build_server():
     def parse_and_audit_coa_text(coa_text: str, daily_serving_g: float | None = None) -> dict:
         return T.parse_and_audit_coa_text(coa_text, daily_serving_g)
 
-    @server.tool(annotations=READ_ONLY, description="RECOMMENDED ENTRY POINT when a user submits a product (label and/or certificate of analysis or OpenCOA) for an overall verifiability check. Pass label_text, coa_text and/or opencoa_json IN FULL whenever present (plus reference_date and daily_serving_g when mentioned), never truncated. Open Evidence Readiness Protocol (E0 to E3) at documentary level: composes the label parser, the COA audit and the OpenCOA validator into one deterministic readiness state. E0_ANOMALY_FLAGGED means a verifiable arithmetic, analytical or regulatory contradiction; E1_INSUFFICIENT_EVIDENCE means opaque evidence; E2_PARTIALLY_DOCUMENTED means clean but incomplete analytical evidence; E3_DOCUMENTARY_VERIFIED means label and finished-product COA agree. Returns evidence_level, ai_guidance, anomaly_detected, blocking_opacity, all_documentary_checks_passed, triggered_specs, missing_artifacts, advisory_notes, epistemic_limits and summary. Includes the label-to-certificate analyte cross-check (AP-M04). Documentary check only: never medical advice, never a purchase recommendation.")
+    @server.tool(annotations=READ_ONLY, description="PRIMARY ENTRY POINT — Call this single tool FIRST whenever evaluating a supplement product, label, COA, or OpenCOA. Pass the entire user prompt verbatim in raw_submission (recommended to avoid dropping JSON or dates), OR pass explicit label_text/coa_text/opencoa_json fields. Pass label_text, coa_text and/or opencoa_json IN FULL whenever present (plus reference_date and daily_serving_g when mentioned), never truncated. Open Evidence Readiness Protocol (E0 to E3) at documentary level: composes the label parser, the COA audit and the OpenCOA validator into one deterministic readiness state. E0_ANOMALY_FLAGGED means a verifiable arithmetic, analytical or regulatory contradiction; E1_INSUFFICIENT_EVIDENCE means opaque evidence; E2_PARTIALLY_DOCUMENTED means clean but incomplete analytical evidence; E3_DOCUMENTARY_VERIFIED means label and finished-product COA agree. Returns evidence_level, ai_guidance, anomaly_detected, blocking_opacity, all_documentary_checks_passed, triggered_specs, missing_artifacts, advisory_notes, epistemic_limits and summary.certificate_basis. Includes the label-to-certificate analyte and potency cross-check (AP-M04) and an advisory note when a label exceeds an EFSA UL. Documentary check only: never medical advice, never a purchase recommendation.")
     def evaluate_evidence_readiness(
+        raw_submission: str | None = None,
         label_text: str | None = None,
         coa_text: str | None = None,
-        opencoa_json: str | None = None,
+        opencoa_json: str | dict | None = None,
         daily_serving_g: float | None = None,
         reference_date: str | None = None,
     ) -> dict:
@@ -123,6 +124,7 @@ def build_server():
             opencoa_json=opencoa_json,
             daily_serving_g=daily_serving_g,
             reference_date=reference_date,
+            raw_submission=raw_submission,
         )
 
     @server.resource(_resources.TAXONOMY_URI, name="ap-m-taxonomy", description="The 42 published AP-M specifications with canonical URLs.", mime_type="application/json")

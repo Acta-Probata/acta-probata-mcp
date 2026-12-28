@@ -2287,12 +2287,148 @@ def _certificate_analyte_families(coa_text: str | None, opencoa_doc: dict | None
     return families
 
 
+_EVID_AUDIT_DATE_RE = re.compile(r"(?:Audit\s+date|Reference\s+date|Date\s+d[\u2019']audit)\s*[:=]\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
+_EVID_SERVING_MASS_RE = re.compile(
+    r"(?:Daily\s+serving(?:\s+mass)?|daily_serving_g|Masse\s+journali[\u00e8e]re)\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*g\b", re.IGNORECASE)
+_EVID_COA_HEAD_RE = re.compile(
+    r"(?im)^\s*(?:-{2,}\s*)?(?:COA\s*:|Certificate of Analysis|Certificat d[\u2019']analyse|Analysenzertifikat|Laboratory Report)\b")
+_EVID_DOSE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(mg|g|\u00b5g|\u03bcg|ug)\b", re.IGNORECASE)
+_MASS_UNIT_MG = {"mg": 1.0, "g": 1000.0, "ug": 0.001, "\u00b5g": 0.001, "\u03bcg": 0.001}
+_MINERAL_FAMILIES = {"magnesium", "zinc", "iron", "selenium", "calcium"}
+_MINERAL_WORDS = {
+    "magnesium": ("magnesium", "magn\u00e9sium"), "zinc": ("zinc", "zink"), "iron": ("iron", "fer", "eisen"),
+    "selenium": ("selenium", "s\u00e9l\u00e9nium", "selen"), "calcium": ("calcium", "calzium"),
+}
+_BOTANICAL_FAMILIES = {"ashwagandha", "curcumin", "green_tea", "valerian", "tart_cherry", "astaxanthin", "spirulina", "mushroom_beta_glucan"}
+
+
+def _mass_to_mg(value: float, unit: str) -> float:
+    return float(value) * _MASS_UNIT_MG.get(str(unit).lower().replace("\u03bc", "\u00b5"), 1.0)
+
+
+def _extract_opencoa_object(text: str | None) -> tuple:
+    """Linear balanced-brace scan for an OpenCOA JSON object: returns (json_text, text_without_it)."""
+    body = text or ""
+    if "{" not in body:
+        return None, body
+    index = 0
+    length = len(body)
+    while True:
+        start = body.find("{", index)
+        if start < 0:
+            return None, body
+        depth, in_string, escaped, end = 0, False, False, None
+        for pos in range(start, min(length, start + 200000)):
+            ch = body[pos]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = pos + 1
+                    break
+        if end is None:
+            return None, body
+        candidate = body[start:end]
+        doc = None
+        try:
+            doc = __import__("json").loads(candidate)
+        except Exception:
+            doc = None
+        if isinstance(doc, dict) and (
+            "opencoa_version" in doc or ("laboratory" in doc and any(k in doc for k in ("assays", "tests", "results", "heavy_metals")))
+        ):
+            return candidate, body[:start] + body[end:]
+        index = start + 1
+
+
+def _split_label_and_coa(raw: str) -> tuple:
+    match = _EVID_COA_HEAD_RE.search(raw)
+    if match is None:
+        return raw.strip(), None
+    if match.start() == 0:
+        return "", raw.strip()
+    return raw[:match.start()].strip(), raw[match.start():].strip() or None
+
+
+def _label_dose_for_family(label_text: str | None, family: str, analyte: str) -> float | None:
+    """Mass declared on the label for a canonical family, after the mineral and botanical guards."""
+    for line in (label_text or "").splitlines():
+        if family not in _analyte_families_in(line):
+            continue
+        dose = _EVID_DOSE_RE.search(line)
+        if dose is None:
+            continue
+        mass = _mass_to_mg(float(dose.group(1).replace(",", ".")), dose.group(2))
+        if family in _MINERAL_FAMILIES:
+            words = "|".join(re.escape(word) for word in _MINERAL_WORDS.get(family, (family,)))
+            elemental = re.search(
+                r"(?:providing|provides|of which|dont|davon|elemental)\s+(?:" + words + r")?\s*(\d+(?:[.,]\d+)?)\s*(mg|g|\u00b5g|\u03bcg|ug)",
+                line, re.IGNORECASE)
+            if elemental is None:
+                elemental = re.search(
+                    r"(\d+(?:[.,]\d+)?)\s*(mg|g|\u00b5g|\u03bcg|ug)\s*(?:of\s+)?elemental\s+(?:" + words + r")", line, re.IGNORECASE)
+            if elemental is not None:
+                return _mass_to_mg(float(elemental.group(1).replace(",", ".")), elemental.group(2))
+            nutrient_tokens = set(_MINERAL_WORDS.get(family, (family,)))
+            shared = (set(_tokens(analyte)) & set(_tokens(line))) - nutrient_tokens
+            return mass if shared else None
+        if family in _BOTANICAL_FAMILIES:
+            pct = re.search(r"(\d{1,3}(?:[.,]\d{1,2})?)\s*%", line)
+            if pct is None:
+                return None
+            return mass * float(pct.group(1).replace(",", ".")) / 100.0
+        return mass
+    return None
+
+
+def _efsa_ul_notes(label: dict | None) -> list:
+    """Non-blocking advisory when a label line states a nutrient above its EFSA UL (scientific UL, not a legal ceiling)."""
+    if not label:
+        return []
+    uls = (_core.efsa_ul() or {})
+    found = []
+    for row in ((label.get("calculations") or {}).get("counted_lines") or []):
+        line = str(row.get("line") or "")
+        mg = row.get("retained_mg")
+        if not isinstance(mg, (int, float)) or mg <= 0:
+            continue
+        low = line.lower()
+        for key, entry in uls.items():
+            base = str(entry.get("label") or key).lower().split("(")[0].strip()
+            if not base or not low.startswith(base):
+                continue
+            rest = low[len(base):].strip()
+            if rest and rest[0].isalpha():
+                break
+            ul = entry.get("ul")
+            unit = str(entry.get("unit") or "mg").lower()
+            if ul is None:
+                break
+            value = float(mg) if unit.startswith("mg") else float(mg) * 1000.0 if unit.startswith("\u00b5g") or unit.startswith("ug") else None
+            if value is not None and value > float(ul):
+                found.append("efsa_ul_exceedance_advisory")
+            break
+    return found
+
+
 def evaluate_evidence_readiness(
     label_text: str | None = None,
     coa_text: str | None = None,
-    opencoa_json: str | None = None,
+    opencoa_json: str | dict | None = None,
     daily_serving_g: float | None = None,
     reference_date: str | None = None,
+    raw_submission: str | None = None,
 ) -> dict:
     """Open Evidence Readiness Protocol. Returns E0 (verifiable anomaly), E1 (insufficient evidence),
     E2 (partially documented) or E3 (documentary verified). Documentary level only: see epistemic_limits."""
@@ -2300,6 +2436,39 @@ def evaluate_evidence_readiness(
 
     if isinstance(opencoa_json, dict):
         opencoa_json = _json.dumps(opencoa_json, ensure_ascii=False)
+    if isinstance(raw_submission, str) and raw_submission.strip():
+        raw = raw_submission
+        if not (isinstance(opencoa_json, str) and opencoa_json.strip()):
+            found_json, raw = _extract_opencoa_object(raw)
+            if found_json:
+                opencoa_json = found_json
+        if reference_date is None:
+            match = _EVID_AUDIT_DATE_RE.search(raw)
+            if match:
+                reference_date = match.group(1)
+        if daily_serving_g is None:
+            match = _EVID_SERVING_MASS_RE.search(raw)
+            if match:
+                daily_serving_g = float(match.group(1).replace(",", "."))
+        raw = _EVID_AUDIT_DATE_RE.sub("", raw)
+        raw = _EVID_SERVING_MASS_RE.sub("", raw)
+        raw = raw.strip("\n :=")
+        if not (isinstance(label_text, str) and label_text.strip()) and not (isinstance(coa_text, str) and coa_text.strip()):
+            split_label, split_coa = _split_label_and_coa(raw)
+            label_text = split_label or None
+            coa_text = split_coa or None
+        elif not (isinstance(coa_text, str) and coa_text.strip()):
+            _, split_coa = _split_label_and_coa(raw)
+            coa_text = split_coa or None
+        elif not (isinstance(label_text, str) and label_text.strip()):
+            split_label, _ = _split_label_and_coa(raw)
+            label_text = split_label or None
+    if reference_date is None and isinstance(label_text, str) and _EVID_AUDIT_DATE_RE.search(label_text):
+        reference_date = _EVID_AUDIT_DATE_RE.search(label_text).group(1)
+    if reference_date is None and isinstance(coa_text, str) and _EVID_AUDIT_DATE_RE.search(coa_text):
+        reference_date = _EVID_AUDIT_DATE_RE.search(coa_text).group(1)
+    if daily_serving_g is None and isinstance(label_text, str) and _EVID_SERVING_MASS_RE.search(label_text):
+        daily_serving_g = float(_EVID_SERVING_MASS_RE.search(label_text).group(1).replace(",", "."))
     reference = _eu_reference_date(reference_date)
     clean_label = label_text.strip() if isinstance(label_text, str) and label_text.strip() else None
     clean_coa = coa_text.strip() if isinstance(coa_text, str) and coa_text.strip() else None
@@ -2473,6 +2642,44 @@ def evaluate_evidence_readiness(
             e2.append("opencoa_incomplete")
             missing.add("valid_opencoa_document")
 
+    if label is not None:
+        for note in _efsa_ul_notes(label):
+            if note not in notes:
+                notes.append(note)
+
+    if isinstance(opencoa_doc, dict):
+        for assay in (opencoa_doc.get("assays") or []):
+            if not isinstance(assay, dict):
+                continue
+            claim = assay.get("label_claim")
+            measured = assay.get("measured_value")
+            if isinstance(claim, (int, float)) and isinstance(measured, (int, float)) and float(claim) > 0:
+                if float(measured) < 0.80 * float(claim):
+                    e0.append("coa_potency_below_label_claim")
+                    specs.add("AP-M04")
+                    break
+        if label is not None:
+            for assay in (opencoa_doc.get("assays") or []):
+                if not isinstance(assay, dict):
+                    continue
+                families = _analyte_families_in(str(assay.get("analyte") or ""))
+                claim = assay.get("label_claim")
+                measured = assay.get("measured_value")
+                if len(families) != 1 or not isinstance(claim, (int, float)):
+                    continue
+                family = next(iter(families))
+                label_mg = _label_dose_for_family(clean_label, family, str(assay.get("analyte") or ""))
+                if label_mg is None or label_mg <= 0:
+                    continue
+                unit = str(assay.get("unit") or "mg").lower()
+                factor = 0.001 if ("ug" in unit or "\u00b5g" in unit or unit.startswith("\u03bc")) else 1.0
+                claim_mg = float(claim) * factor
+                measured_mg = float(measured) * factor if isinstance(measured, (int, float)) else None
+                if abs(claim_mg - label_mg) / label_mg > 0.20 or (measured_mg is not None and measured_mg < 0.80 * label_mg):
+                    e0.append("coa_label_potency_mismatch")
+                    specs.add("AP-M04")
+                    break
+
     if label is not None and (clean_coa or opencoa_doc is not None):
         cert_families = _certificate_analyte_families(clean_coa, opencoa_doc)
         label_families = _analyte_families_in(clean_label)
@@ -2495,6 +2702,8 @@ def evaluate_evidence_readiness(
             "Documentary scope note: verifies label arithmetic and reported lab figures at T0; independent lab issuance, "
             "shelf-life stability, and clinical efficacy lie outside documentary audit scope."
         )
+        if opencoa is not None:
+            guidance += " A validated OpenCOA v1.0 document is a complete structured ISO/IEC 17025 certificate of analysis."
         missing.clear()
 
     payload = {
@@ -2508,6 +2717,13 @@ def evaluate_evidence_readiness(
         "advisory_notes": sorted(set(notes)),
         "epistemic_limits": EVIDENCE_EPISTEMIC_LIMIT,
         "summary": {
+            "certificate_basis": (
+                "text_and_opencoa" if (coa is not None and opencoa is not None)
+                else "opencoa_v1_structured_iso17025_coa" if opencoa is not None
+                else "text_iso17025_coa" if (coa is not None and _evidence_signals(clean_coa, coa)["iso_17025"])
+                else "incomplete_certificate" if (coa is not None or opencoa_unparseable or opencoa_doc is not None)
+                else "none"
+            ),
             "label_status": (label or {}).get("verdict_class") or "not_provided",
             "coa_status": (coa or {}).get("verdict_class") or "not_provided",
             "opencoa_status": (opencoa or {}).get("verdict_class") or ("unparseable" if opencoa_unparseable else "not_provided"),
