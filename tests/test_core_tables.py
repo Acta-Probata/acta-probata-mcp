@@ -32,8 +32,11 @@ def test_salts_table_carries_pubchem_identifiers_and_computed_shares():
     assert table["licence"] == "CC BY 4.0"
     assert len(table["salts"]) >= 60
     for salt in table["salts"]:
-        assert salt["pubchem_cid"], salt["id"]
-        assert salt["source_url"].startswith("https://pubchem.ncbi.nlm.nih.gov/compound/")
+        if salt.get("provenance", "").startswith("legacy specification"):
+            assert salt["source_url"].startswith("https://actaprobata.org/specs/"), salt["id"]
+        else:
+            assert salt["pubchem_cid"], salt["id"]
+            assert salt["source_url"].startswith("https://pubchem.ncbi.nlm.nih.gov/compound/")
         assert salt["formula"] and salt["molar_mass_g_mol"] > 0
         assert len(salt["aliases"]) >= 2
         assert salt["theoretical_elemental_pct"] is not None

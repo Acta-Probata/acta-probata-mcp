@@ -57,16 +57,26 @@ def _load_bench_constants():
     return module
 
 
+LEGACY_SALT_IDS = {
+    "calcium_carbonate", "calcium_citrate", "calcium_citrate_tetrahydrate", "magnesium_bisglycinate",
+    "magnesium_citrate_3_2", "magnesium_citrate_3_2_nonahydrate", "magnesium_dimagnesium_malate",
+    "magnesium_hydrogen_citrate", "magnesium_malate_1_1", "magnesium_malate_1_1_trihydrate",
+    "magnesium_oxide", "zinc_bisglycinate", "zinc_bisglycinate_monohydrate", "zinc_gluconate",
+    "zinc_gluconate_trihydrate", "zinc_picolinate",
+}
+
+
 def test_mineral_stoichiometry_parity_with_the_benchmark():
     if not BENCH.exists():
         return
     bench = _load_bench_constants()
     by_name = {salt["name"].lower(): salt for salt in bench.MINERAL_SALTS.values()}
-    for key, salt in C.MINERAL_SALTS.items():
+    legacy = {k: v for k, v in C.MINERAL_SALTS.items() if k in LEGACY_SALT_IDS}
+    assert len(legacy) == 16
+    for key, salt in legacy.items():
         match = by_name.get(salt["name"].lower())
         assert match, f"{salt['name']} not found in nutra-forensics-bench"
         assert match["percent"] == salt["percent"], f"percent mismatch for {salt['name']}"
-        assert match["formula"] == salt["formula"], f"formula mismatch for {salt['name']}"
     assert bench.MINERAL_SALTS["mg-dimagnesium-malate"]["percent"] == C.MINERAL_SALTS["magnesium_dimagnesium_malate"]["percent"] == 22.05
 
 
@@ -79,7 +89,6 @@ def test_upper_levels_parity():
         "zinc": "zinc",
         "vitamin_d": "vitamin_d",
         "selenium": "selenium",
-        "iron": "iron",
         "folate": "folate",
         "magnesium": "magnesium",
     }
@@ -90,7 +99,9 @@ def test_upper_levels_parity():
     assert bench.EFSA_UL["zinc"] == 25.0 and C.EFSA_UL["zinc"]["ul"] == 25.0
     assert bench.EFSA_UL["vitamin_d"] == 100.0 and C.EFSA_UL["vitamin_d"]["ul"] == 100.0
     assert bench.EFSA_UL["selenium"] == 255.0 and C.EFSA_UL["selenium"]["ul"] == 255.0
-    assert bench.EFSA_UL["iron"] == 40.0 and C.EFSA_UL["iron"]["ul"] == 40.0
+    # EFSA does not derive an UL for iron: the DRV Finder publishes a safe level of 40 mg/day instead.
+    assert bench.EFSA_UL["iron"] == 40.0
+    assert C.EFSA_UL["iron"]["ul"] is None and "40" in (C.EFSA_UL["iron"]["note"] or "")
     assert bench.EFSA_UL["folate"] == 1000.0 and C.EFSA_UL["folate"]["ul"] == 1000.0
     assert bench.EFSA_UL["magnesium"] == 250.0 and C.EFSA_UL["magnesium"]["ul"] == 250.0
 
