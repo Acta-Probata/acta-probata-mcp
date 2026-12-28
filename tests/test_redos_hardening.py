@@ -42,7 +42,7 @@ console.log(worst.toFixed(2));
 """
 
 
-def cpu_ms(fn, repeats: int = 3) -> float:
+def cpu_ms(fn, repeats: int = 7) -> float:
     best = float("inf")
     for _ in range(repeats):
         started = time.process_time()
