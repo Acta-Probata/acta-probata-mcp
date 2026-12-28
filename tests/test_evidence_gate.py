@@ -46,9 +46,9 @@ def expected_guidance(vector, level, result=None):
     return base
 
 
-def test_the_fixture_holds_forty_four_vectors_with_balanced_classes():
-    assert len(VECTORS) == 44
-    expected = {"E0_ANOMALY_FLAGGED": 12, "E1_INSUFFICIENT_EVIDENCE": 8, "E2_PARTIALLY_DOCUMENTED": 9, "E3_DOCUMENTARY_VERIFIED": 15}
+def test_the_fixture_holds_fifty_vectors_with_balanced_classes():
+    assert len(VECTORS) == 50
+    expected = {"E0_ANOMALY_FLAGGED": 14, "E1_INSUFFICIENT_EVIDENCE": 9, "E2_PARTIALLY_DOCUMENTED": 9, "E3_DOCUMENTARY_VERIFIED": 18}
     for level in LEVELS:
         assert sum(1 for vector in VECTORS if vector["expected"] == level) == expected[level], level
 
@@ -96,6 +96,29 @@ def test_cross_check_and_french_wording_vectors():
     guard = run(by_id["E3-15"])
     assert guard["evidence_level"] == "E3_DOCUMENTARY_VERIFIED" and guard["missing_artifacts"] == []
     assert not any(note.startswith("uncovered_declared_actives") for note in guard["advisory_notes"])
+    duplicate_cas = run(by_id["E0-13"])
+    assert duplicate_cas["evidence_level"] == "E0_ANOMALY_FLAGGED"
+    assert duplicate_cas["triggered_specs"] == ["AP-M04"]
+    assert "opencoa_duplicate_cas_across_analytes" in duplicate_cas["advisory_notes"]
+    bad_cas = run(by_id["E0-14"])
+    assert bad_cas["evidence_level"] == "E0_ANOMALY_FLAGGED"
+    assert "opencoa_invalid_cas_checksum" in bad_cas["advisory_notes"]
+    seaweed = run(by_id["E3-16"])
+    assert seaweed["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert "eu_2023_915_seaweed_cadmium_3mg_kg_applied" in seaweed["advisory_notes"]
+    low_arsenic = run(by_id["E3-17"])
+    assert low_arsenic["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert "no_general_eu_ml_for_arsenic_in_supplements" in low_arsenic["advisory_notes"]
+    assert "binding_eu_law" not in low_arsenic["summary"]["authority_tiers_triggered"]
+    high_arsenic = run(by_id["E1-09"])
+    assert high_arsenic["evidence_level"] == "E1_INSUFFICIENT_EVIDENCE"
+    assert "inorganic_arsenic_speciation_hplc_icp_ms" in high_arsenic["missing_artifacts"]
+    assert "binding_eu_law" not in high_arsenic["summary"]["authority_tiers_triggered"]
+    selenium = run(by_id["E3-18"])
+    assert selenium["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert "efsa_ul_exceedance_advisory" in selenium["advisory_notes"]
+    assert selenium["summary"]["authority_tiers_triggered"] == ["scientific_efsa_ul"]
+    assert "Single-product assessment for a healthy adult only" in selenium["epistemic_limits"]
 
 
 def test_mcp_tool_order_and_primitive_schema():

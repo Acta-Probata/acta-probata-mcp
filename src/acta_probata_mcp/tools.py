@@ -918,6 +918,9 @@ def verify_opencoa_document(document: Mapping[str, Any]) -> dict:
     def add(rule: str, status: str, message: str, spec: str = "AP-M04"):
         findings.append({"rule": rule, "status": status, "message": message, "spec": spec})
 
+    for _cas_code in _opencoa_cas_controls(document if isinstance(document, dict) else None):
+        add(_cas_code, "CRITICAL", f"CAS RN control: {_cas_code}", "AP-M04")
+
     if not isinstance(document, Mapping):
         return _result("CRITICAL", ["AP-M04"], {"findings": [{"rule": "syntax", "status": "CRITICAL", "message": "document is not a JSON object"}]}, ["OpenCOA v1.0 schema"], ["Pass a parsed JSON object."])
     for field in ("schema_version", "document_id", "scope", "product", "laboratory", "assays"):
@@ -1976,6 +1979,7 @@ def parse_and_audit_coa_text(
     coa_text: str,
     daily_serving_g: float | None = None,
     reference_date: str | None = None,
+    product_context: str | None = None,
 ) -> dict:
     """Audit a certificate of analysis (COA) text: units, censored results, metals, MOAH, by-input, methods.
 
@@ -2003,7 +2007,12 @@ def parse_and_audit_coa_text(
     )
     prop65_defaults = markers.get("prop65_madl_ug_per_day") or {"lead": 0.5, "cadmium": 4.1, "arsenic": 10.0, "mercury": 0.3}
     usp_defaults = markers.get("usp_2232_pde_ug_per_day") or {"lead": 5.0, "cadmium": 5.0, "arsenic": 15.0, "mercury": 15.0}
-    eu_caps = markers.get("eu_2023_915_mg_per_kg") or {"lead": 3.0, "cadmium": 1.0, "mercury": 0.1}
+    eu_caps = dict(markers.get("eu_2023_915_mg_per_kg") or {"lead": 3.0, "cadmium": 1.0, "mercury": 0.1})
+    seaweed_context = bool(_SEAWEED_CONTEXT_RE.search((product_context or "") + "\n" + text))
+    if seaweed_context:
+        eu_caps["cadmium"] = float(EU_CONCENTRATION_CAPS_MG_KG.get("cadmium_algae", 3.0))
+    arsenic_speciated = bool(_EVID_INORGANIC_AS_RE.search(text))
+    arsenic_low_note = False
     moah_caps = markers.get("moah_max_mg_per_kg") or {"2027-01-01": 10.0, "2030-01-01": 5.0}
     ph_eur = markers.get("ph_eur_5_1_4_cfu_per_g") or {"total_aerobic": 10000, "yeast_mould": 100}
     loq_room = float(markers.get("loq_verifiable_mg_per_kg", 0.10))
@@ -2127,9 +2136,26 @@ def parse_and_audit_coa_text(
                 if limit is not None and concentration > limit:
                     heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
                     proven = True
+                    checks.append({"rule": "eu_2023_915_metal_ml_exceeded", "status": "CRITICAL"})
                 else:
                     heavy_metal_verdicts[metal] = "COMPLIANCE_VERIFIABLE"
-                if serving:
+                    if metal == "cadmium" and seaweed_context and concentration > 1.0:
+                        checks.append({"rule": "eu_2023_915_seaweed_cadmium_3mg_kg_applied", "status": "INFO"})
+                if metal == "arsenic" and not arsenic_speciated:
+                    # (EU) 2023/915 sets no general maximum level for total arsenic in supplements
+                    if serving:
+                        exposure = concentration * serving
+                        usp_limit = usp_defaults.get("arsenic", EXPOSURE_UG_PER_DAY.get("usp_arsenic"))
+                        if usp_limit is not None and exposure > usp_limit:
+                            insufficient = True
+                            checks.append({"rule": "speciation_required_inorganic_arsenic", "status": "INSUFFICIENT_DATA"})
+                        elif not arsenic_low_note:
+                            arsenic_low_note = True
+                            checks.append({"rule": "no_general_eu_ml_for_arsenic_in_supplements", "status": "INFO"})
+                    elif not arsenic_low_note:
+                        arsenic_low_note = True
+                        checks.append({"rule": "no_general_eu_ml_for_arsenic_in_supplements", "status": "INFO"})
+                elif serving:
                     exposure = concentration * serving
                     madl_value = madl.get(metal) if madl.get(metal) is not None else prop65_defaults.get(metal)
                     if madl_value is not None and exposure > madl_value:
@@ -2140,10 +2166,11 @@ def parse_and_audit_coa_text(
                     if usp is not None and exposure > usp:
                         heavy_metal_verdicts[metal] = "EXCEEDS_THRESHOLD"
                         proven = True
+                        checks.append({"rule": "usp_2232_exceeded", "status": "CRITICAL"})
 
-    if "arsenic" in heavy_metal_verdicts and speciation_absent_re.search(low_text):
+    if heavy_metal_verdicts.get("arsenic") == "EXCEEDS_THRESHOLD" and not arsenic_speciated:
         insufficient = True
-        checks.append({"rule": "arsenic_speciation_missing", "status": "INSUFFICIENT_DATA"})
+        checks.append({"rule": "speciation_required_inorganic_arsenic", "status": "INSUFFICIENT_DATA"})
     if not re.search(r"17025|ilac", text, re.IGNORECASE):
         checks.append({"rule": "iso_17025_scope_not_stated", "status": "INFO"})
 
@@ -2200,8 +2227,10 @@ TOOLS["parse_and_audit_coa_text"] = parse_and_audit_coa_text
 # ---------------------------------------------------------------------------
 
 EVIDENCE_EPISTEMIC_LIMIT = (
-    "Documentary and arithmetic check only: does not authenticate laboratory issuance (LIMS/ILAC-MRA), "
-    "does not verify 18-24 month shelf-life stability from a T0 COA, and does not certify clinical efficacy or medical safety."
+    "Documentary and arithmetic check only: does not authenticate laboratory issuance (LIMS/ILAC-MRA), does not verify "
+    "18-24 month shelf-life stability from a T0 COA, and does not certify clinical efficacy or medical safety. Single-product "
+    "assessment for a healthy adult only: does not cover cumulative intake from diet and other supplements, paediatric or "
+    "pregnancy thresholds, or laboratory measurement uncertainty near a limit."
 )
 
 _EVID_ISO = re.compile(r"17025|ilac", re.IGNORECASE)
@@ -2218,6 +2247,57 @@ _EVID_E0_RULES = {
 }
 _EVID_E2_RULES = {"by_input_on_assayable_molecule", "by_input_declared", "by_input_botanical_blend_unverifiable"}
 _EVID_OPENCOA_NON_SUBSTANTIVE = {"required", "schema_version", "accreditation", "syntax", "field_type"}
+_EVID_NOTE_RULES = {"eu_2023_915_seaweed_cadmium_3mg_kg_applied", "no_general_eu_ml_for_arsenic_in_supplements"}
+_KNOWN_CAS_MAP: dict | None = None
+_CAS_FORMAT_RE = re.compile(r"^(\d{2,7})-(\d{2})-(\d)$")
+_SEAWEED_CONTEXT_RE = re.compile(
+    r"\b(?:seaweed|kelp|wakame|nori|dulse|fucus|bladderwrack|spirulina|chlorella|algue[s]?|algen|seetang|bivalve|mussel|oyster|mollusc)\b",
+    re.IGNORECASE)
+_EVID_INORGANIC_AS_RE = re.compile(r"inorganic\s+arsenic|\biAs\b|arsenic\s+inorganique|anorganische[s]?\s+arsen", re.IGNORECASE)
+
+
+def _known_cas_map() -> dict:
+    global _KNOWN_CAS_MAP
+    if _KNOWN_CAS_MAP is None:
+        source = (_core.parser_rules() or {}).get("known_cas_to_family") or {}
+        _KNOWN_CAS_MAP = {str(key).strip(): str(value) for key, value in source.items()}
+    return _KNOWN_CAS_MAP
+
+
+def _cas_checksum_valid(cas: str) -> bool:
+    match = _CAS_FORMAT_RE.match(str(cas or "").strip())
+    if match is None:
+        return False
+    digits = match.group(1) + match.group(2)
+    total = sum(int(digit) * (index + 1) for index, digit in enumerate(reversed(digits)))
+    return total % 10 == int(match.group(3))
+
+
+def _opencoa_cas_controls(document: dict | None) -> list:
+    """CAS RN controls: checksum, duplicate CAS across distinct analytes, known CAS to family conflict."""
+    if not isinstance(document, dict):
+        return []
+    known = _known_cas_map()
+    rows = []
+    for block in ("assays", "tests", "results"):
+        for item in (document.get(block) or []):
+            if isinstance(item, dict) and item.get("cas_number"):
+                rows.append((str(item.get("analyte") or item.get("name") or ""), str(item.get("cas_number")).strip()))
+    codes: list = []
+    seen: dict = {}
+    for analyte, cas in rows:
+        if not _cas_checksum_valid(cas):
+            codes.append("opencoa_invalid_cas_checksum")
+        families = _analyte_families_in(analyte)
+        if len(families) == 1:
+            family = next(iter(families))
+            if cas in known and known[cas] != family:
+                codes.append("opencoa_cas_analyte_mismatch")
+        previous = seen.get(cas)
+        if previous is not None and previous.strip().lower() != analyte.strip().lower():
+            codes.append("opencoa_duplicate_cas_across_analytes")
+        seen.setdefault(cas, analyte)
+    return sorted(set(codes))
 
 
 def _evidence_signals(text: str, coa: dict | None) -> dict:
@@ -2548,7 +2628,7 @@ def evaluate_evidence_readiness(
         # a dry hard-capsule label states one powder mass per unit; a powder scoop does not (never guess)
         if caps and powder and fill_status in ("PASS", "INFO", "WARN"):
             serving = round(float(powder) * float(caps) / 1000.0, 3)
-    coa = parse_and_audit_coa_text(clean_coa, serving, reference_date=reference) if clean_coa else None
+    coa = parse_and_audit_coa_text(clean_coa, serving, reference_date=reference, product_context=clean_label) if clean_coa else None
     opencoa = None
     opencoa_doc = None
     opencoa_unparseable = False
@@ -2567,7 +2647,7 @@ def evaluate_evidence_readiness(
     sanitized_coa = _sanitize_coa_text(clean_coa, opencoa is not None)
     if sanitized_coa != clean_coa:
         clean_coa = sanitized_coa
-        coa = parse_and_audit_coa_text(clean_coa, serving, reference_date=reference) if clean_coa else None
+        coa = parse_and_audit_coa_text(clean_coa, serving, reference_date=reference, product_context=clean_label) if clean_coa else None
 
     e0: list[str] = []
     e1: list[str] = []
@@ -2631,6 +2711,12 @@ def evaluate_evidence_readiness(
                 e1.append("heavy_metal_loq_unverifiable:" + str(metal))
                 specs.add("AP-M05")
         for rule, status in rules:
+            if status == "INFO" and rule in _EVID_NOTE_RULES and rule not in notes:
+                notes.append(rule)
+            if rule == "speciation_required_inorganic_arsenic":
+                e1.append("speciation_required_inorganic_arsenic")
+                specs.add("AP-M05")
+                missing.add("inorganic_arsenic_speciation_hplc_icp_ms")
             if rule in _EVID_E0_RULES:
                 e0.append("coa_rule:" + rule)
                 specs.add(_EVID_E0_RULES[rule])
@@ -2712,6 +2798,11 @@ def evaluate_evidence_readiness(
         elif any(str(item.get("rule")) == "required" for item in findings):
             e2.append("opencoa_incomplete")
             missing.add("valid_opencoa_document")
+        for code in _opencoa_cas_controls(opencoa_doc):
+            e0.append("opencoa_cas_control")
+            specs.add("AP-M04")
+            if code not in notes:
+                notes.append(code)
 
     if label is not None:
         for note in _efsa_ul_notes(label):
@@ -2751,6 +2842,21 @@ def evaluate_evidence_readiness(
                     specs.add("AP-M04")
                     break
 
+    if isinstance(opencoa_doc, dict):
+        for assay in (opencoa_doc.get("assays") or []):
+            if isinstance(assay, dict) and isinstance(assay.get("measured_value"), (int, float)) and not str(assay.get("method") or "").strip():
+                e2.append("missing_analytical_method")
+                missing.add("analytical_method")
+                break
+    if coa is not None and clean_coa:
+        for line in clean_coa.splitlines():
+            if (re.search(r"(?<!\d)\d{1,5}(?:[.,]\d+)?\s*%", line)
+                    and re.search(r"assay|potency|dosage|gehalt|pureza|purity|content|titre|titolo", line, re.IGNORECASE)
+                    and not _COA_METHOD.search(line)):
+                e2.append("missing_analytical_method")
+                missing.add("analytical_method")
+                break
+
     cert_families: set = set()
     if label is not None and (clean_coa or opencoa_doc is not None):
         cert_families = _certificate_analyte_families(clean_coa, opencoa_doc)
@@ -2767,6 +2873,53 @@ def evaluate_evidence_readiness(
             e2.append("declared_actives_partial_assay")
             missing.add("complete_declared_actives_potency_assay")
             notes.append("uncovered_declared_actives:" + ",".join(sorted(uncovered)))
+
+    tiers: set = set()
+    if "efsa_ul_exceedance_advisory" in notes:
+        tiers.add("scientific_efsa_ul")
+    if label is not None:
+        calc = label.get("calculations") or {}
+        for item in calc.get("stoichiometry") or []:
+            if str(item.get("status")) == "WARN":
+                tiers.add("pharmacopoeial_technical")
+        fill = calc.get("capsule_fill") or {}
+        if fill.get("status") == "WARN":
+            tiers.add("pharmacopoeial_technical")
+        for flag in calc.get("eu_regulatory_flags") or []:
+            if str(flag.get("status")) in ("CRITICAL", "PROBABLE"):
+                tiers.add("binding_eu_law")
+    if coa is not None:
+        calc = coa.get("calculations") or {}
+        rulings = [(str(item.get("rule")), str(item.get("status"))) for item in (calc.get("checks") or [])]
+        for metal, verdict in (coa.get("heavy_metal_verdicts") or {}).items():
+            if verdict == "EXCEEDS_THRESHOLD" and str(metal) == "arsenic":
+                tiers.add("pharmacopoeial_technical")
+            elif verdict == "UNVERIFIABLE_LOQ_TOO_HIGH":
+                tiers.add("pharmacopoeial_technical")
+        for rule, status in rulings:
+            if rule.startswith("moah") and status == "CRITICAL":
+                tiers.add("binding_eu_law")
+            if rule == "eu_2023_915_metal_ml_exceeded":
+                tiers.add("binding_eu_law")
+            if rule == "prop65_madl_exceeded":
+                tiers.add("state_or_private_threshold")
+            if rule in ("usp_2232_exceeded", "microbiology_above_ph_eur_5_1_4", "by_input_on_contaminant",
+                        "speciation_required_inorganic_arsenic"):
+                tiers.add("pharmacopoeial_technical")
+            if rule == "eu_2023_915_seaweed_cadmium_3mg_kg_applied":
+                tiers.add("binding_eu_law")
+    if opencoa is not None:
+        findings = ((opencoa.get("calculations") or {}).get("findings") or [])
+        for item in findings:
+            if str(item.get("status")) != "CRITICAL":
+                continue
+            rule = str(item.get("rule"))
+            if rule in ("required", "schema_version", "accreditation", "syntax", "field_type"):
+                continue
+            if rule.startswith("opencoa_cas") or "by_input" in rule or "loq" in rule or "method" in rule:
+                tiers.add("pharmacopoeial_technical")
+            else:
+                tiers.add("binding_eu_law")
 
     if e0:
         level = "E0_ANOMALY_FLAGGED"
@@ -2808,6 +2961,7 @@ def evaluate_evidence_readiness(
             "label_status": (label or {}).get("verdict_class") or "not_provided",
             "coa_status": (coa or {}).get("verdict_class") or "not_provided",
             "opencoa_status": (opencoa or {}).get("verdict_class") or ("unparseable" if opencoa_unparseable else "not_provided"),
+            "authority_tiers_triggered": sorted(tiers),
             "eu_flags_count": eu_flags_count,
             "daily_serving_g_used": serving,
             "reference_date": reference,
