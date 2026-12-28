@@ -135,4 +135,4 @@ def test_national_tables_match_the_site_values():
     assert C.NATIONAL_LIMITS["ch"]["values"]["vitamin_d"] == 70.0
     assert C.NATIONAL_LIMITS["de"]["values"]["vitamin_d"] == 20.0
     assert C.NATIONAL_LIMITS["fr"]["values"]["vitamin_d"] == 50.0
-    assert "2023-SA-0165" in C.NATIONAL_LIMITS["fr"]["label"]
+    assert "ANSES" in C.NATIONAL_LIMITS["fr"]["label"]

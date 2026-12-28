@@ -142,7 +142,7 @@ def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float)
     is a ``PASS`` carrying an ``advisory_notes`` entry, and an ambiguous generic salt name such as
     'magnesium malate' whose ratio matches another commercial form (hydrate, mono- or di-magnesium
     malate) returns ``INSUFFICIENT_DATA`` with ``human_review_required`` true rather than a false
-    warning. Di-magnesium malate (CAS 671197-50-5) is accepted up to 23% magnesium and is never
+    warning. Di-magnesium malate is accepted up to 23% magnesium and is never
     flagged.
     """
     raw_name = str(salt_type or "").strip().lower().replace(" (3:2)", "")
@@ -258,7 +258,7 @@ def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float)
             status = "PASS"
             note = (
                 "Observed share is within the di-magnesium malate accepted grade ceiling "
-                f"({DIMAGNESIUM_MALATE_CEILING}% Mg; average 22.05%, CAS 671197-50-5): never a breach."
+                f"({DIMAGNESIUM_MALATE_CEILING}% Mg; average 22.05%): never a breach."
             )
             advisory_notes.append(note)
         else:
@@ -865,7 +865,7 @@ def audit_micronutrient_stack(items: list, jurisdiction: str = "EU") -> dict:
         [
             "An upper level is a toxicological reference, not a statutory ceiling: only a binding national or Union limit creates a legal breach.",
             "The audit reads declared amounts; it does not measure the product and does not give medical advice.",
-            "ANSES saisine 2023-SA-0165 (cumin, curcumin and piperine) remains a consultative reading."
+            "The ANSES consultative work on cumin, curcumin and piperine remains a consultative reading."
             if jurisdiction and str(jurisdiction).upper() == "FR"
             else "The audit reads declared amounts; it does not measure the product and does not give medical advice.",
         ],

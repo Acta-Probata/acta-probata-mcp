@@ -74,7 +74,6 @@ MINERAL_SALTS = {
         "element": "magnesium",
         "percent": 22.05,
         "hydration": "anhydrous",
-        "cas": "671197-50-5",
         "note": "EFSA specification >= 20% magnesium, average 22.05%; legitimate compound, accepted to 23% Mg",
     },
     "zinc_bisglycinate": {"name": "Zinc bisglycinate", "formula": "C4H8N2O4Zn", "mw": 213.50, "element": "zinc", "percent": 30.62, "hydration": "anhydrous"},
@@ -261,7 +260,8 @@ NATIONAL_LIMITS = {
     "fr": {
         "label": (
             "France DGCCRF sanitary recommendations CA_Internet_RS_Nutriments.pdf (non-binding; the Arrêté du 9 mai 2006 "
-            "is partially annulled by Conseil d'État n° 295235 of 27 April 2011; ANSES saisine 2023-SA-0165 is consultative)"
+            "is partially annulled by Conseil d'État n° 295235 of 27 April 2011; the ANSES consultative work on the "
+            "draft nutrient order is not a ceiling in force)"
         ),
         "binding": False,
         "values": {"vitamin_b6": 12.5, "zinc": 15.0, "vitamin_d": 50.0, "selenium": 150.0, "iron": 14.0, "folate": 500.0, "magnesium": 360.0, "vitamin_a": 1000.0, "beta_carotene": 7.0},
