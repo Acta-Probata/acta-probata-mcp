@@ -94,6 +94,12 @@ SALTS = [
     ("potassium_iodide", "potassium iodide", "iodine", "IK", "anhydrous", ["potassium iodide", "iodure de potassium", "Kaliumiodid"]),
     ("boric_acid", "boric acid", "boron", "BH3O3", "anhydrous", ["boric acid", "acide borique", "Borsäure"]),
     ("sodium_borate", "sodium borate", "boron", None, "anhydrous", ["sodium borate", "borax", "borate de sodium", "Natriumborat"]),
+    ("magnesium_dimagnesium_malate", "di-magnesium malate", "magnesium", None, "anhydrous", ["di-magnesium malate", "dimagnesium malate", "malate de dimagnésium", "Dimagnesiummalat"]),
+    ("magnesium_hydrogen_citrate", "magnesium hydrogen citrate", "magnesium", None, "anhydrous", ["magnesium hydrogen citrate", "citrate acide de magnésium", "Magnesiumhydrogencitrat"]),
+    ("magnesium_malate_1_1", "magnesium malate", "magnesium", "C4H4MgO5", "anhydrous", ["magnesium malate 1:1", "malate de magnésium 1:1"]),
+    ("magnesium_malate_1_1_trihydrate", "magnesium malate trihydrate", "magnesium", None, "trihydrate", ["magnesium malate trihydrate", "malate de magnésium trihydraté", "Magnesiummalat-Trihydrat"]),
+    ("zinc_bisglycinate_monohydrate", "zinc bisglycinate monohydrate", "zinc", None, "monohydrate", ["zinc bisglycinate monohydrate", "bisglycinate de zinc monohydraté", "Zinkbisglycinat-Monohydrat"]),
+    ("zinc_gluconate_trihydrate", "zinc gluconate trihydrate", "zinc", None, "trihydrate", ["zinc gluconate trihydrate", "gluconate de zinc trihydraté", "Zinkgluconat-Trihydrat"]),
 ]
 
 ELEMENT_SYMBOL = {"magnesium": "Mg", "calcium": "Ca", "zinc": "Zn", "iron": "Fe", "copper": "Cu",
