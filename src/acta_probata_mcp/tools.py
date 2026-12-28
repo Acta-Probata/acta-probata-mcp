@@ -1447,7 +1447,13 @@ def parse_and_audit_label_text(
                 "reading": capsule["calculations"].get("reading"),
             }
         )
-    if capsule_fill is None and upfront_form not in ("hard_capsule", "unknown"):
+    if capsule_fill is None and upfront_form != "hard_capsule" and upfront_form != "unknown":
+        capsule_fill = {"status": "NOT_APPLICABLE", "reason": f"dosage_form={upfront_form}", "dosage_form": upfront_form,
+                        "reading": f"Two-piece hard-capsule fill window does not apply to {upfront_form}."}
+    if capsule_fill is None and upfront_form == "unknown":
+        capsule_fill = {"status": "NOT_APPLICABLE", "reason": "dosage_form=unknown", "dosage_form": "unknown",
+                        "reading": "Dosage form not declared; two-piece hard-capsule fill-volume check skipped."}
+    if False:
         capsule_fill = {"status": "NOT_APPLICABLE", "reason": f"dosage_form={upfront_form}", "dosage_form": upfront_form,
                         "reading": f"Two-piece hard-capsule fill window does not apply to {upfront_form}."}
     if capsule_fill is None and locals().get("capsule_na"):

@@ -512,7 +512,7 @@ def test_truncated_label_without_serving_size_is_insufficient_data_not_pass_or_w
     assert truncated["missing_fields"] == ["serving_size_or_unit_count"]
     assert truncated["remediation"] == REMEDIATION
     assert truncated["human_review_required"] is True
-    assert truncated["calculations"]["capsule_fill"] is None
+    assert truncated["calculations"]["capsule_fill"]["status"] == "NOT_APPLICABLE"
 
 
 def test_label_without_any_usable_ingredient_line_is_insufficient_data():
