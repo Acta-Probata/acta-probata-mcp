@@ -1017,11 +1017,11 @@ TOOLS = {
 # 8 · Free-text label parser (AP-M01, AP-M02, AP-M03, AP-M08)
 # ---------------------------------------------------------------------------
 
-_LABEL_MASS = re.compile(r"(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?!\w)", re.IGNORECASE)
+_LABEL_MASS = re.compile(r"(?<!\d)(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?!\w)", re.IGNORECASE)
 _LABEL_SERVING = re.compile(
     r"(?:serving\s*size|portion\s*journali[eè]re|verzehrempfehlung)\s*:?\s*(?P<count>\d{1,3})\s*(?:\([^)]*\)\s*)?"
     r"(?:(?:vegetarian|plant|veggie|veg|hpmc|gelatin|hypromellose|soft)\s+)?"
-    r"(?P<form>capsules?|softgels?|tablets?|caplets?|gumm(?:yies|ies|y)|scoops?|grams?|veg(?:gie)?\s*caps?|vcaps?|g[ée]lules?|kapseln?|tabletten?|weichkapseln?|fruchtgummis?|gommes?|comprim[ée]s?)",
+    r"(?P<form>capsules?|softgels?|tablets?|caplets?|gumm(?:yies|ies|y)|scoops?|grams?|veg(?:gie)?\s*caps?|vcaps?|g[ée]lules?|kapseln?|tabletten?|weichkapseln?|fruchtgummis?|gommes?|comprim[ée]s?|millilit(?:er|re)s?|ml|tbsp|tablespoons?|teaspoons?|tsp|cups?|tea\s*bags?|bags?|sachets?|packets?|sticks?|drops?|droppers?|pipettes?)",
     re.IGNORECASE,
 )
 _SERVING_ALT = (
@@ -1058,8 +1058,8 @@ _FORM_GUESS = (
     (re.compile(r"\b(?:tablets?|tabletten?|comprim[ée]s?|caplets?|caplet)\b", re.IGNORECASE), "tablet"),
     (re.compile(r"\b(?:gummies|gummy|gommes?|fruchtgummis?)\b", re.IGNORECASE), "gummy"),
     (re.compile(r"\b(?:scoops?|poudre|pulver|messl[oö]ffel|cuill[èe]re|grams?)\b", re.IGNORECASE), "powder_scoop"),
-    (re.compile(r"\b(?:ml|drops?|gouttes?|tropfen|teaspoons?|tsp)\b", re.IGNORECASE), "liquid_drop"),
-    (re.compile(r"\b(?:sachets?|sticks?|beutel|packets?)\b", re.IGNORECASE), "sachet"),
+    (re.compile(r"\b(?:ml|drops?|gouttes?|tropfen|teaspoons?|tsp|tbsp|tablespoons?|cups?)\b", re.IGNORECASE), "liquid_drop"),
+    (re.compile(r"\b(?:sachets?|sticks?|beutel|packets?|tea\s*bags?)\b", re.IGNORECASE), "sachet"),
 )
 
 
@@ -1092,6 +1092,12 @@ _EQUIVALENT_LINE = re.compile(r"\(\s*equiv|equiv(?:alent)?\.?\s+to\b", re.IGNORE
 _MACRO_LINE = re.compile(r"^\s*(?:calories|energy)\b", re.IGNORECASE)
 _EXTRACT_PERCENT = re.compile(r"(?P<pct>\d{1,3}(?:[.,]\d{1,3})?)\s{0,3}%", re.IGNORECASE)
 _BLEND_WORD = re.compile(r"proprietary|blend|matrix|complex", re.IGNORECASE)
+_SERVING_RANGE = re.compile(
+    r"(?:serving\s*size|portion|verzehrempfehlung)[^0-9]{0,20}\d{1,3}\s*(?:to|a|[-\u2013\u2014])\s*\d{1,3}",
+    re.IGNORECASE,
+)
+_DIGIT_SPLIT_TAIL = re.compile(r"(?<=\s)\d{1,7}\s*$")
+_DIGIT_SPLIT_HEAD = re.compile(r"^\d{1,7}\s*(?:mcg|mg|ug|\u00b5g|\u03bcg|g|iu)(?!\w)", re.IGNORECASE)
 
 
 def _label_number(text: str) -> float:
@@ -1162,10 +1168,17 @@ def _label_rows(label_text: str, serving_units=None) -> list[dict]:
     """Split free text into rows, each carrying its mass tokens in mg (IU excluded from the mass)."""
     rows: list[dict] = []
     columns = None
-    for raw in str(label_text or "").splitlines():
-        line = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}\b)", "", raw).strip()
-        if not line:
+    cleaned = [
+        re.sub(r"(?<![A-Za-z\d])(\d{1,3})[ \u00a0](\d{3})(?!\d)", r"\1\2", raw).strip()
+        for raw in str(label_text or "").splitlines()
+    ]
+    lines: list[str] = []
+    for line in [item for item in cleaned if item]:
+        if lines and _DIGIT_SPLIT_TAIL.search(lines[-1]) and _DIGIT_SPLIT_HEAD.match(line):
+            lines[-1] = lines[-1] + line
             continue
+        lines.append(line)
+    for line in lines:
         tokens = []
         for match in _LABEL_MASS.finditer(line):
             unit = match.group("unit").lower()
@@ -1192,28 +1205,46 @@ def _label_rows(label_text: str, serving_units=None) -> list[dict]:
     return rows
 
 
-def _enforce_payload_budget(payload: dict, max_chars: int = 1950) -> dict:
+def _enforce_payload_budget(payload: dict, max_chars: int = 1880) -> dict:
     """Deterministic compaction: keep the verdict keys intact, shrink line arrays until under budget."""
     import json as _json
 
     def size(obj) -> int:
         return len(_json.dumps(obj, ensure_ascii=False))
 
-    if size(payload) < 2000:
+    if size(payload) < max_chars:
         return payload
+    # 1. boilerplate prose first: the verdict keys and the audit arrays stay untouched.
+    for key, limit in (("limitations", 1), ("evidence_basis", 1), ("advisory_notes", 1), ("canonical_urls", 1)):
+        items = payload.get(key)
+        if isinstance(items, list) and len(items) > limit:
+            payload[f"{key}_count"] = len(items)
+            payload[key] = items[:limit]
+        if size(payload) < max_chars:
+            return payload
     calc = payload.get("calculations")
     if isinstance(calc, dict):
+        # 2. drop the verbatim line text of the audit rows before dropping any row itself.
+        for key in ("counted_lines", "excluded_lines"):
+            rows = calc.get(key)
+            if isinstance(rows, list) and rows and size(payload) >= max_chars:
+                for row in rows:
+                    if isinstance(row, dict) and "line" in row:
+                        row.pop("line", None)
+                calc[f"{key}_line_text_omitted"] = True
+                if size(payload) < max_chars:
+                    return payload
         for key, limit in (("excluded_lines", 4), ("counted_lines", 6), ("standardised_extracts", 3), ("stoichiometry", 3), ("proprietary_blend", 2)):
             rows = calc.get(key)
             if isinstance(rows, list) and len(rows) > limit:
                 calc[f"{key}_count"] = len(rows)
                 calc[f"{key}_truncated"] = True
                 calc[key] = rows[:limit]
-            if size(payload) < 2000:
+            if size(payload) < max_chars:
                 return payload
         for key in ("counted_lines", "excluded_lines", "standardised_extracts", "proprietary_blend", "stoichiometry"):
             rows = calc.get(key)
-            while isinstance(rows, list) and len(rows) > 0 and size(payload) >= 2000:
+            while isinstance(rows, list) and len(rows) > 0 and size(payload) >= max_chars:
                 calc[f"{key}_count"] = calc.get(f"{key}_count", len(rows))
                 calc[f"{key}_truncated"] = True
                 calc[key] = rows[:-1]
@@ -1221,9 +1252,105 @@ def _enforce_payload_budget(payload: dict, max_chars: int = 1950) -> dict:
     for key in ("limitations", "evidence_basis"):
         items = payload.get(key)
         if isinstance(items, list):
-            while len(items) > 1 and size(payload) >= 2000:
+            while len(items) > 1 and size(payload) >= max_chars:
                 items.pop()
     return payload
+
+
+_EU_REFERENCE_DATE = "2026-12-28"
+_EU_SCREEN_CACHE: dict | None = None
+_EU_ALIASES = {
+    "beta_nmn": ("beta-nmn", "beta nmn", "nicotinamide mononucleotide", "nmn"),
+    "coenzyme_q10": ("coenzyme q10", "coenzym q10", "coenzyme q-10", "q10", "ubiquinone"),
+    "ashwagandha": ("withania somnifera", "ashwagandha"),
+    "urolithin_a": ("urolithin",),
+    "cbd": ("cannabidiol", "cbd"),
+    "alpha_lipoic_acid": ("alpha-lipoic", "alpha lipoic", "acide alpha-lipoique"),
+    "trans_resveratrol": ("resveratrol",),
+    "pqq": ("pyrroloquinoline", "pqq"),
+    "l_ergothioneine": ("ergothioneine",),
+    "nr_cl": ("nicotinamide riboside",),
+    "zinc_l_carnosine": ("l-carnosine",),
+}
+
+
+def _eu_screen_table() -> dict:
+    global _EU_SCREEN_CACHE
+    if _EU_SCREEN_CACHE is None:
+        import json as _json
+        from pathlib import Path as _Path
+
+        path = _Path(__file__).with_name("data") / "core" / "eu_annex_iii_and_novel_food_v2.json"
+        _EU_SCREEN_CACHE = _json.loads(path.read_text(encoding="utf-8"))
+    return _EU_SCREEN_CACHE
+
+
+def _egcg_mass(row: dict) -> float | None:
+    """EGCG mass of a green-tea row: the printed EGCG mass first, otherwise the titre percentage."""
+    low = row["text"].lower()
+    tokens = [token for token in row["tokens"] if token["mg"] is not None]
+    for token in tokens:
+        before = low[max(0, token["pos"] - 60):token["pos"]]
+        if "egcg" in before or "catech" in before or "cat\u00e9ch" in before:
+            return token["mg"]
+    match = _EXTRACT_PERCENT.search(row["text"])
+    if match and tokens:
+        percent = _label_number(match.group("pct"))
+        if 0 < percent <= 100:
+            return max(token["mg"] for token in tokens) * percent / 100.0
+    return None
+
+
+def _eu_regulatory_screen(rows: list[dict], capsules) -> list[dict]:
+    """Compact EU screening of the declared rows: Annex III, novel foods, Union-list absence.
+
+    Status PROBABLE elevates the verdict class; INFO is recorded and never degrades a PASS.
+    """
+    table = _eu_screen_table()
+    entries = table.get("novel_food_entries_v2") or []
+    flags: list[dict] = []
+    seen: set[str] = set()
+
+    def add(code: str, status: str, identity: str) -> None:
+        if code in seen:
+            return
+        seen.add(code)
+        flags.append({"code": code, "status": status, "id": identity})
+
+    for row in rows:
+        low = row["text"].lower()
+        masses = [token for token in row["tokens"] if token["mg"] is not None]
+        if not masses:
+            continue
+        dose = max(token["mg"] for token in masses)
+        if any(word in low for word in ("monacolin", "red yeast", "rote reis", "rote-reis", "levure de riz", "riz rouge")):
+            add("annex_iii_part_a_monacolins", "PROBABLE", "red_yeast_rice_monacolins")
+        if "egcg" in low or "catech" in low or "cat\u00e9ch" in low:
+            egcg = _egcg_mass(row)
+            if egcg is not None:
+                if egcg >= EGCG_CAP_MG:
+                    add("annex_iii_egcg_ceiling_exceeded", "PROBABLE", "green_tea_catechins_egcg")
+                else:
+                    add("annex_iii_egcg_within_cap", "INFO", "green_tea_catechins_egcg")
+        for entry in entries:
+            identity = str(entry.get("id") or "")
+            keys = _EU_ALIASES.get(identity) or (str(entry.get("label") or "").lower(),)
+            if not any(key and key in low for key in keys):
+                continue
+            status = entry.get("status")
+            ceiling = entry.get("max_per_day")
+            if status == "unauthorized_novel_food":
+                add("unauthorized_novel_food", "PROBABLE", identity)
+            elif status == "authorized_novel_food":
+                if ceiling and dose > ceiling:
+                    add("novel_food_ceiling_exceeded", "PROBABLE", identity)
+                elif entry.get("effective") and str(entry["effective"]) > _EU_REFERENCE_DATE:
+                    add("authorized_novel_food_not_yet_applicable", "PROBABLE", identity)
+                else:
+                    add("authorized_novel_food_within_ceiling", "INFO", identity)
+            elif status == "not_on_union_list_check_catalogue":
+                add("not_on_union_list_check_catalogue", "INFO", identity)
+    return flags
 
 
 def parse_and_audit_label_text(
@@ -1457,7 +1584,9 @@ def parse_and_audit_label_text(
     truncated = bool(parsed_lines) and capsules is None
     no_usable_line = not parsed_lines
     ocr_corrupted = bool(re.search(r"\b(?:5OO|2OO|lOO|I00|mcq|rn9|m9)\b|\b\d+[OlI]\b", text))
-    insufficient = truncated or no_usable_line or ocr_corrupted
+    serving_range = bool(_SERVING_RANGE.search(text))
+    insufficient = truncated or no_usable_line or ocr_corrupted or serving_range
+    eu_flags = _eu_regulatory_screen(rows, capsules)
 
     capsule = None
     authoritative_total = round(counted_mg / capsules, 3) if (capsules and not insufficient) else None
@@ -1469,7 +1598,11 @@ def parse_and_audit_label_text(
         extract_results = []
         advisory_notes = []
         malformed_lines = 0
-        missing_fields = ["serving_size_or_unit_count"] if truncated else ["parseable_ingredient_lines"]
+        missing_fields = (
+            ["ambiguous_serving_range"] if serving_range
+            else ["serving_size_or_unit_count"] if truncated
+            else ["parseable_ingredient_lines"]
+        )
         remediation = (
             "Pass serving_size_capsules (integer) or include the verbatim "
             "'Serving size: N capsule(s)' line in label_text."
@@ -1493,10 +1626,12 @@ def parse_and_audit_label_text(
                 statuses.append(capsule["status"])
                 ap_codes.update(capsule["ap_codes"])
                 if capsule["status"] == "WARN":
-                    verdict_flags.add(PROVEN_ARITHMETIC_ANOMALY)
-                elif capsule["status"] == "INFO":
+                    # the fill window rests on an assumed bulk density: a breach is probable, not proven
                     verdict_flags.add(PROBABLE_ANOMALY)
                 findings.append({"rule": "capsule_fill", "status": capsule["status"], "detail": capsule["calculations"].get("reading", "")})
+        for flag in eu_flags:
+            if flag.get("status") == "PROBABLE":
+                verdict_flags.add(PROBABLE_ANOMALY)
         for entry in stoichiometry_results:
             cls = entry["result"].get("verdict_class")
             if entry["result"]["status"] == "WARN":
@@ -1585,6 +1720,8 @@ def parse_and_audit_label_text(
             for entry in excluded_lines
         ],
     }
+    if eu_flags:
+        calculations["eu_regulatory_flags"] = eu_flags
     extra: dict[str, Any] = {}
     if ocr_corrupted:
         missing_fields = ["unreadable_numeric_token"]
