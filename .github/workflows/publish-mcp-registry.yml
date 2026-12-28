@@ -1,0 +1,44 @@
+name: publish-mcp-registry
+
+# Publishes server.json to the official Model Context Protocol registry through GitHub OIDC.
+# No secret is stored in the repository: the runner exchanges its short-lived OIDC token
+# (permissions.id-token: write) for a registry login scoped to the Acta-Probata namespace.
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install mcp-publisher
+        run: |
+          set -euo pipefail
+          ARCH="${RUNNER_ARCH:-X64}"
+          case "$ARCH" in
+            X64) SUFFIX="linux_amd64" ;;
+            ARM64) SUFFIX="linux_arm64" ;;
+            *) echo "unsupported runner architecture: $ARCH"; exit 1 ;;
+          esac
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_${SUFFIX}.tar.gz" -o /tmp/mcp-publisher.tar.gz
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+          sudo install -m 0755 /tmp/mcp-publisher /usr/local/bin/mcp-publisher
+          mcp-publisher --help >/dev/null
+
+      - name: Validate server.json
+        run: mcp-publisher validate
+
+      - name: Login through GitHub OIDC
+        run: mcp-publisher login github-oidc
+
+      - name: Publish to the official MCP registry
+        run: mcp-publisher publish

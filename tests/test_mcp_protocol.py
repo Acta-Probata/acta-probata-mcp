@@ -41,6 +41,19 @@ def test_list_tools_exposes_the_eight_tools():
         assert tool.inputSchema.get("type") == "object"
 
 
+def test_every_tool_carries_read_only_annotations():
+    """The eight tools are pure functions: they must advertise readOnlyHint and never destroy data."""
+    server = build_server()
+    tools = _run(server.list_tools())
+    for tool in tools:
+        annotations = getattr(tool, "annotations", None)
+        assert annotations is not None, f"{tool.name} has no annotations"
+        assert annotations.readOnlyHint is True, tool.name
+        assert annotations.destructiveHint is False, tool.name
+        assert annotations.idempotentHint is True, tool.name
+        assert annotations.openWorldHint is False, tool.name
+
+
 def test_call_tool_returns_a_json_payload_for_each_tool():
     server = build_server()
     calls = {

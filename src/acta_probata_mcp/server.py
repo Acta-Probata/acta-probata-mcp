@@ -16,6 +16,17 @@ try:  # mcp >= 2
 except ImportError:  # pragma: no cover - mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server  # type: ignore
 
+try:  # annotations exist in mcp >= 1.10
+    from mcp.types import ToolAnnotations
+except ImportError:  # pragma: no cover
+    ToolAnnotations = None  # type: ignore
+
+READ_ONLY = (
+    ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+    if ToolAnnotations is not None
+    else None
+)
+
 from .constants import SPEC_URL
 from . import resources as _resources
 from . import __version__, tools as T
@@ -31,19 +42,19 @@ INSTRUCTIONS = (
 
 def build_server():
     try:  # mcp >= 2 accepts a version argument on the server object
-        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version="1.1.2")
+        server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS, version="1.1.3")
     except TypeError:  # mcp 1.x
         server = _Server(name="acta-probata-mcp", instructions=INSTRUCTIONS)
 
-    @server.tool(description="Compare the labelled elemental mass with the stoichiometric ceiling of a named mineral salt (AP-M03, AP-M08). Di-magnesium malate is accepted up to 23% magnesium.")
+    @server.tool(annotations=READ_ONLY, description="Compare the labelled elemental mass with the stoichiometric ceiling of a named mineral salt (AP-M03, AP-M08). Di-magnesium malate is accepted up to 23% magnesium.")
     def check_stoichiometry(salt_type: str, compound_mg: float, elemental_mg: float) -> dict:
         return T.check_stoichiometry(salt_type, compound_mg, elemental_mg)
 
-    @server.tool(description="Compute the strict bound a_k <= W / k for a descending proprietary blend listing (AP-M01).")
+    @server.tool(annotations=READ_ONLY, description="Compute the strict bound a_k <= W / k for a descending proprietary blend listing (AP-M01).")
     def check_proprietary_blend(total_blend_mg: float, ingredient_count: int, target_rank: int | None = None) -> dict:
         return T.check_proprietary_blend(total_blend_mg, ingredient_count, target_rank)
 
-    @server.tool(description="Compare the counted powder mass per capsule with the physical fill window volume x bulk density (AP-M02). Applies to hard capsules only.")
+    @server.tool(annotations=READ_ONLY, description="Compare the counted powder mass per capsule with the physical fill window volume x bulk density (AP-M02). Applies to hard capsules only.")
     def check_capsule_capacity(
         total_active_mg: float,
         capsule_count: int,
@@ -53,7 +64,7 @@ def build_server():
     ) -> dict:
         return T.check_capsule_capacity(total_active_mg, capsule_count, dosage_form, capsule_size, density_profile)
 
-    @server.tool(description="Compute E = concentration x serving and compare it with California Proposition 65, USP <2232>, Commission Regulation (EU) 2023/915 and the MOAH maximum levels (AP-M05, AP-M13).")
+    @server.tool(annotations=READ_ONLY, description="Compute E = concentration x serving and compare it with California Proposition 65, USP <2232>, Commission Regulation (EU) 2023/915 and the MOAH maximum levels (AP-M05, AP-M13).")
     def check_heavy_metals_loq(
         metal: str,
         daily_serving_g: float,
@@ -64,7 +75,7 @@ def build_server():
     ) -> dict:
         return T.check_heavy_metals_loq(metal, daily_serving_g, loq_mg_kg, result_mg_kg, below_loq, matrix_type)
 
-    @server.tool(description="Return the Union status of an ingredient: novel food ceiling, data protection, Annex III restriction or prohibition, national vigilance (AP-M33, AP-M35, AP-M36).")
+    @server.tool(annotations=READ_ONLY, description="Return the Union status of an ingredient: novel food ceiling, data protection, Annex III restriction or prohibition, national vigilance (AP-M33, AP-M35, AP-M36).")
     def check_eu_regulatory_status(
         ingredient_name: str,
         daily_dose_mg: float | None = None,
@@ -73,15 +84,15 @@ def build_server():
     ) -> dict:
         return T.check_eu_regulatory_status(ingredient_name, daily_dose_mg, population, supply_chain_authorized)
 
-    @server.tool(description="Sum up to twelve products, convert IU, detect silent duplicates, compare with the EFSA v11 and US NAM/IOM adult upper levels, apply the national hierarchy and report interactions (AP-M35).")
+    @server.tool(annotations=READ_ONLY, description="Sum up to twelve products, convert IU, detect silent duplicates, compare with the EFSA v11 and US NAM/IOM adult upper levels, apply the national hierarchy and report interactions (AP-M35).")
     def audit_micronutrient_stack(items: list[dict], jurisdiction: str = "EU") -> dict:
         return T.audit_micronutrient_stack(items, jurisdiction)
 
-    @server.tool(description="Verify an OpenCOA v1.0.1 JSON document: scope, by-input on simple molecules, <LOQ encoding, E = LOQ x serving, ISO/IEC 17025 scope, K-YBGL versus AOAC 995.16, p-anisidine on flavoured oils.")
+    @server.tool(annotations=READ_ONLY, description="Verify an OpenCOA v1.0.1 JSON document: scope, by-input on simple molecules, <LOQ encoding, E = LOQ x serving, ISO/IEC 17025 scope, K-YBGL versus AOAC 995.16, p-anisidine on flavoured oils.")
     def verify_opencoa_document(document: dict) -> dict:
         return T.verify_opencoa_document(document)
 
-    @server.tool(description="Parse a supplement label written as free text and audit it: proprietary blend bounds (AP-M01), counted mass per capsule against the fill window (AP-M02), salt versus elemental mass (AP-M03, AP-M08), standardised extract percentages. Dry-herb equivalence statements and IU are not powder mass.")
+    @server.tool(annotations=READ_ONLY, description="Parse a supplement label written as free text and audit it: proprietary blend bounds (AP-M01), counted mass per capsule against the fill window (AP-M02), salt versus elemental mass (AP-M03, AP-M08), standardised extract percentages. Dry-herb equivalence statements and IU are not powder mass.")
     def parse_and_audit_label_text(label_text: str, capsule_size: str = "00", density_profile: str = "standard") -> dict:
         return T.parse_and_audit_label_text(label_text, capsule_size, density_profile)
 

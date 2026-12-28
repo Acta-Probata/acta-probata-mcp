@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Acta-Probata/acta-probata-mcp",
+  "description": "Deterministic MCP server for dietary supplement label, stoichiometry, EU Novel Food & OpenCOA audits",
+  "version": "1.1.3",
+  "repository": {
+    "url": "https://github.com/Acta-Probata/acta-probata-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "acta-probata-mcp",
+      "version": "1.1.3",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

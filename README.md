@@ -1,5 +1,7 @@
 # acta-probata-mcp
 
+mcp-name: io.github.Acta-Probata/acta-probata-mcp
+
 A Model Context Protocol server that exposes eight deterministic forensic tools for dietary
 supplement documents. Each tool is a pure function: no network access, no model call, no file
 read. Every answer carries a status, the AP-M specifications it rests on, the arithmetic it
