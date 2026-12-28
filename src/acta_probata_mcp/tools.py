@@ -1122,7 +1122,15 @@ def _serving_patterns() -> dict:
     return _SERVING_RE_CACHE
 
 
+_SERVING_PREFILTER = ("serv", "port", "dos", "caps", "tabl", "g\u00e9lul", "gelul", "comprim", "softg", "gumm", "gomme",
+                      "scoop", "sachet", "stick", "drop", "goutt", "tropf", "tablesp", "teaspo", "cup", "kaps", "vcaps",
+                      "prise", "dosis", "zubereit")
+
+
 def _find_serving(text: str):
+    _low = (text or "").lower()
+    if not any(key in _low for key in _SERVING_PREFILTER):
+        return None, ""
     match = _LABEL_SERVING.search(text)
     if match:
         return int(match.group("count")), _canon_form(match.group("form"))
@@ -1220,6 +1228,8 @@ def _select_column(line: str, tokens: list, counts, serving_units):
 
 
 def _label_rows(label_text: str, serving_units=None) -> list[dict]:
+    if not _COA_LINE_DIGIT.search(label_text or ""):
+        return []
     """Split free text into rows, each carrying its mass tokens in mg (IU excluded from the mass)."""
     rows: list[dict] = []
     columns = None
@@ -1958,10 +1968,21 @@ def _marker_re(labels) -> re.Pattern:
         _MARKER_RE_CACHE[key] = compiled
         cached = compiled
     return cached
+_COA_ISO_RE = re.compile(r"17025|ilac", re.IGNORECASE)
+_METAL_KEYWORDS = {
+    "lead": ("lead", "pb", "plomb", "blei"), "cadmium": ("cadmium", "cd", "kadmium"),
+    "arsenic": ("arsenic", "as "), "mercury": ("mercury", "hg", "mercure", "quecksilber"),
+}
 _COA_METHOD = re.compile(r"\bhplc\b|\buhplc\b|\buplc\b|lc-ms|gc-ms|icp-ms|icp-oes|\bnmr\b|\belisa\b|aoac|ph\.\s*eur", re.IGNORECASE)
 _COA_SERVING = re.compile(r"daily serving\s*(?P<value>\d{1,5}(?:[.,]\d{1,2})?)\s*g\b", re.IGNORECASE)
-_COA_SCI = re.compile(r"(?P<mantissa>\d+(?:[.,]\d+)?)\s*(?:e\s*\+?\s*(?P<exp>\d{1,3})|[x×]\s*10\^\s*(?P<exp2>\d{1,3})|10\^\s*(?P<exp3>\d{1,3}))", re.IGNORECASE)
-_COA_SPEC = re.compile(r"specification\s*<\s*(?P<mantissa>\d+(?:[.,]\d+)?)\s*(?:e\s*\+?\s*(?P<exp>\d{1,3})|10\^\s*(?P<exp2>\d{1,3}))?", re.IGNORECASE)
+_COA_SCI = re.compile(
+    r"(?<!\d)(?P<mantissa>\d{1,4}(?:[.,]\d{1,6})?)\s*(?:[x×*]\s*10\s*\^?\s*(?P<exp2>[+-]?\d{1,2})"
+    r"|10\s*\^\s*(?P<exp3>[+-]?\d{1,2})"
+    r"|[eE]\s*(?P<exp>[+-]?\d{1,2}))",
+    re.IGNORECASE)
+_COA_SPEC = re.compile(
+    r"specification\s*<\s*(?P<mantissa>\d{1,4}(?:[.,]\d{1,6})?)\s*(?:e\s*(?P<exp>[+-]?\d{1,3})|10\s*\^\s*(?P<exp2>[+-]?\d{1,3}))?",
+    re.IGNORECASE)
 _COA_FACTOR = {unit.replace(" ", "").lower(): factor for unit, factor in _COA_UNIT_TO_MG_KG.items()}
 
 
@@ -1978,6 +1999,28 @@ def _coa_sci(match) -> float:
     groups = match.groupdict()
     exponent = groups.get("exp") or groups.get("exp2") or groups.get("exp3") or 0
     return mantissa * (10 ** int(exponent))
+
+
+_COA_COMPILED: dict | None = None
+
+
+def _coa_compiled() -> dict:
+    """Compiled COA regexes, built once from the canonical marker tables (no per-call re.compile)."""
+    global _COA_COMPILED
+    if _COA_COMPILED is None:
+        markers = _core.parser_rules().get("coa_markers") or {}
+        metal_aliases = markers.get("metals") or {}
+        metal_patterns = [
+            (metal, re.compile(r"\b(?:" + "|".join(re.escape(str(alias)) for alias in aliases) + r")\b", re.IGNORECASE))
+            for metal, aliases in metal_aliases.items()
+        ] or list(_COA_METALS)
+        _COA_COMPILED = {
+            "markers": markers,
+            "metal_patterns": metal_patterns,
+            "moah_re": re.compile("|".join(re.escape(str(label)) for label in (markers.get("moah_labels") or ["moah"])), re.IGNORECASE),
+            "raw_re": re.compile("|".join(re.escape(str(label)) for label in (markers.get("raw_material_labels") or ["raw material"])), re.IGNORECASE),
+        }
+    return _COA_COMPILED
 
 
 def parse_and_audit_coa_text(
@@ -1999,24 +2042,23 @@ def parse_and_audit_coa_text(
             verdict_class="INSUFFICIENT_DATA",
         )
     reference = _eu_reference_date(reference_date)
-    markers = _core.parser_rules().get("coa_markers") or {}
-    metal_aliases = markers.get("metals") or {}
-    metal_patterns = [
-        (metal, re.compile(r"\b(?:" + "|".join(re.escape(str(alias)) for alias in aliases) + r")\b", re.IGNORECASE))
-        for metal, aliases in metal_aliases.items()
-    ] or list(_COA_METALS)
-    moah_re = re.compile("|".join(re.escape(str(label)) for label in (markers.get("moah_labels") or ["moah"])), re.IGNORECASE)
-    raw_re = re.compile("|".join(re.escape(str(label)) for label in (markers.get("raw_material_labels") or ["raw material"])), re.IGNORECASE)
-    speciation_absent_re = re.compile(
-        "|".join(re.escape(str(label)) for label in (markers.get("speciation_absent") or ["not speciated"])), re.IGNORECASE
-    )
+    compiled = _coa_compiled()
+    markers = compiled["markers"]
+    metal_patterns = compiled["metal_patterns"]
+    moah_re = compiled["moah_re"]
+    raw_re = compiled["raw_re"]
     prop65_defaults = markers.get("prop65_madl_ug_per_day") or {"lead": 0.5, "cadmium": 4.1, "arsenic": 10.0, "mercury": 0.3}
     usp_defaults = markers.get("usp_2232_pde_ug_per_day") or {"lead": 5.0, "cadmium": 5.0, "arsenic": 15.0, "mercury": 15.0}
     eu_caps = dict(markers.get("eu_2023_915_mg_per_kg") or {"lead": 3.0, "cadmium": 1.0, "mercury": 0.1})
-    seaweed_context = bool(_SEAWEED_CONTEXT_RE.search((product_context or "") + "\n" + text))
+    _sea_source = (product_context or "") + "\n" + text
+    _sea_low = _sea_source.lower()
+    seaweed_context = any(k in _sea_low for k in (
+        "seaweed", "kelp", "wakame", "nori", "dulse", "fucus", "bladderwrack", "spirulina", "chlorella",
+        "algue", "algen", "seetang", "bivalve", "mussel", "oyster", "mollusc")) and bool(_SEAWEED_CONTEXT_RE.search(_sea_source))
     if seaweed_context:
         eu_caps["cadmium"] = float(EU_CONCENTRATION_CAPS_MG_KG.get("cadmium_algae", 3.0))
-    arsenic_speciated = bool(_EVID_INORGANIC_AS_RE.search(text))
+    _text_low = text.lower()
+    arsenic_speciated = any(k in _text_low for k in ("inorganic", "ias", "inorganique", "anorganisch")) and bool(_EVID_INORGANIC_AS_RE.search(text))
     arsenic_low_note = False
     moah_caps = markers.get("moah_max_mg_per_kg") or {"2027-01-01": 10.0, "2030-01-01": 5.0}
     ph_eur = markers.get("ph_eur_5_1_4_cfu_per_g") or {"total_aerobic": 10000, "yeast_mould": 100}
@@ -2056,7 +2098,7 @@ def parse_and_audit_coa_text(
 
     for line in lines:
         low = line.lower()
-        if _COA_BY_INPUT.search(low):
+        if ("input" in low or "intrant" in low or "formulated" in low or "theoretical" in low) and _COA_BY_INPUT.search(low):
             if contaminant_re.search(low):
                 proven = True
                 checks.append({"rule": "by_input_on_contaminant", "status": "CRITICAL"})
@@ -2091,15 +2133,18 @@ def parse_and_audit_coa_text(
                     checks.append({"rule": "microbiology_count_above_specification", "status": "CRITICAL"})
             elif counts:
                 ceiling = None
-                if aerobic_re.search(low):
+                _micro_hit = any(k in low for k in (
+                    "aerob", "aérob", "microbio", "cfu", "ufc", "kbe", "ph. eur", "ph eur", "yeast", "mould", "mold",
+                    "levure", "moisissure", "hefe", "schimmel", "salmonella", "coli"))
+                if _micro_hit and aerobic_re.search(low):
                     ceiling = float(ph_eur.get("total_aerobic", 10000))
-                elif yeast_re.search(low):
+                elif _micro_hit and yeast_re.search(low):
                     ceiling = float(ph_eur.get("yeast_mould", 100))
                 if ceiling is not None and max(counts) > ceiling:
                     proven = True
                     checks.append({"rule": "microbiology_above_ph_eur_5_1_4", "status": "CRITICAL"})
-        if moah_re.search(low):
-            value_match = _COA_VALUE.search(line)
+        if ("moah" in low or "mosh" in low or "mineral oil" in low) and moah_re.search(low):
+            value_match = _COA_VALUE.search(line) if ("mg" in low or "ppm" in low or "ppb" in low or "g/" in low or "\u00b5g" in low or "\u03bcg" in low) else None if ("mg" in low or "ppm" in low or "ppb" in low or "g/" in low or "\u00b5g" in low or "\u03bcg" in low) else None
             stated = _COA_MOAH_LIMIT.search(line)
             legal = _moah_limit_for(reference, moah_caps)
             stated_value = _coa_number(stated.group("value")) if stated else None
@@ -2116,13 +2161,17 @@ def parse_and_audit_coa_text(
             else:
                 checks.append({"rule": "moah_within_maximum_level", "status": "PASS"})
         for metal, pattern in metal_patterns:
-            if metal in heavy_metal_verdicts or not pattern.search(low):
+            if metal in heavy_metal_verdicts:
+                continue
+            if not any(key in low for key in _METAL_KEYWORDS.get(metal, (metal,))):
+                continue
+            if not pattern.search(low):
                 continue
             if "prop 65" in low or "madl" in low:
                 continue
-            value_match = _COA_VALUE.search(line)
-            loq_match = _COA_LOQ.search(line)
-            censored = bool(_COA_CENSORED.search(line))
+            value_match = _COA_VALUE.search(line) if ("mg" in low or "ppm" in low or "ppb" in low or "g/" in low or "\u00b5g" in low or "\u03bcg" in low) else None if ("mg" in low or "ppm" in low or "ppb" in low or "g/" in low or "\u00b5g" in low or "\u03bcg" in low) else None
+            loq_match = _COA_LOQ.search(line) if ("loq" in low or "lod" in low or "rl" in low or "limit" in low or "quantif" in low) else None
+            censored = ("<" in line or "nd" in low or "brl" in low or "not detected" in low or "below" in low) and bool(_COA_CENSORED.search(line))
             concentration = _coa_number(value_match.group("value")) * _coa_unit_factor(value_match.group("unit")) if value_match else None
             loq = _coa_number(loq_match.group("value")) * _coa_unit_factor(loq_match.group("unit")) if loq_match else None
             if censored:
@@ -2180,7 +2229,7 @@ def parse_and_audit_coa_text(
     if heavy_metal_verdicts.get("arsenic") == "EXCEEDS_THRESHOLD" and not arsenic_speciated:
         insufficient = True
         checks.append({"rule": "speciation_required_inorganic_arsenic", "status": "INSUFFICIENT_DATA"})
-    if not re.search(r"17025|ilac", text, re.IGNORECASE):
+    if not (("17025" in text or "ilac" in text.lower()) and _COA_ISO_RE.search(text)):
         checks.append({"rule": "iso_17025_scope_not_stated", "status": "INFO"})
 
     if proven:
@@ -2242,6 +2291,7 @@ EVIDENCE_EPISTEMIC_LIMIT = (
     "pregnancy thresholds, or laboratory measurement uncertainty near a limit."
 )
 
+_COA_LINE_DIGIT = re.compile(r"\d")
 _EVID_ISO = re.compile(r"17025|ilac", re.IGNORECASE)
 _EVID_LOT = re.compile(r"\b(?:lot|batch|charge|los)\b[^\n]{0,12}?[A-Z0-9]{2,}", re.IGNORECASE)
 _EVID_DATE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
@@ -2315,13 +2365,20 @@ def _evidence_signals(text: str, coa: dict | None) -> dict:
     rulings = ((coa or {}).get("calculations") or {}).get("checks") or []
     rules = [(str(item.get("rule")), str(item.get("status"))) for item in rulings]
     verdicts = (coa or {}).get("heavy_metal_verdicts") or {}
+    low = body.lower()
+    iso_hit = ("17025" in low or "ilac" in low)
+    lot_hit = ("lot" in low or "batch" in low or "charge" in low or "los" in low) and bool(_EVID_LOT.search(body))
+    date_hit = ("-" in low and "20" in low) and bool(_EVID_DATE.search(body))
+    sep_hit = ("hplc" in low or "uplc" in low or "chromatograph" in low or "lc" in low or "gc" in low) and bool(_EVID_SEPARATIVE.search(body))
+    nonsep_hit = ("uv" in low or "spectrophotometr" in low) and bool(_EVID_NON_SEPARATIVE.search(body))
+    by_input_text = (("input" in low and "by" in low) or "intrant" in low) and bool(_EVID_BY_INPUT.search(body))
     return {
-        "iso_17025": bool(_EVID_ISO.search(body)),
-        "lot": bool(_EVID_LOT.search(body)),
-        "date": bool(_EVID_DATE.search(body)),
-        "separative_assay": bool(_EVID_SEPARATIVE.search(body)),
-        "non_separative_assay": bool(_EVID_NON_SEPARATIVE.search(body)),
-        "by_input": bool(_EVID_BY_INPUT.search(body)) or any(rule.startswith("by_input") for rule, _ in rules),
+        "iso_17025": iso_hit,
+        "lot": lot_hit,
+        "date": date_hit,
+        "separative_assay": sep_hit,
+        "non_separative_assay": nonsep_hit,
+        "by_input": by_input_text or any(rule.startswith("by_input") for rule, _ in rules),
         "metals_tested": sorted(verdicts.keys()),
         "rules": [rule for rule, _ in rules],
     }
@@ -2452,6 +2509,9 @@ def _extract_opencoa_object(text: str | None) -> tuple:
 
 
 def _split_label_and_coa(raw: str) -> tuple:
+    _low = raw.lower()
+    if not any(k in _low for k in ("coa", "certificate of analysis", "certificat", "analysenzertifikat", "laboratory report")):
+        return raw.strip(), None
     match = _EVID_COA_HEAD_RE.search(raw)
     if match is None:
         return raw.strip(), None
@@ -2594,16 +2654,21 @@ def evaluate_evidence_readiness(
             found_json, raw = _extract_opencoa_object(raw)
             if found_json:
                 opencoa_json = found_json
-        if reference_date is None:
+        _raw_low = raw.lower()
+        _has_date = any(k in _raw_low for k in ("audit date", "reference date", "date d"))
+        _has_mass = any(k in _raw_low for k in ("daily serving", "daily_serving_g", "masse journali"))
+        if reference_date is None and _has_date:
             match = _EVID_AUDIT_DATE_RE.search(raw)
             if match:
                 reference_date = match.group(1)
-        if daily_serving_g is None:
+        if daily_serving_g is None and _has_mass:
             match = _EVID_SERVING_MASS_RE.search(raw)
             if match:
                 daily_serving_g = float(match.group(1).replace(",", "."))
-        raw = _EVID_AUDIT_DATE_RE.sub("", raw)
-        raw = _EVID_SERVING_MASS_RE.sub("", raw)
+        if _has_date:
+            raw = _EVID_AUDIT_DATE_RE.sub("", raw)
+        if _has_mass:
+            raw = _EVID_SERVING_MASS_RE.sub("", raw)
         raw = raw.strip("\n :=")
         if not (isinstance(label_text, str) and label_text.strip()) and not (isinstance(coa_text, str) and coa_text.strip()):
             split_label, split_coa = _split_label_and_coa(raw)
@@ -2645,6 +2710,8 @@ def evaluate_evidence_readiness(
         try:
             opencoa_doc = _json.loads(clean_opencoa)
         except Exception:
+            opencoa_doc = None
+        if not isinstance(opencoa_doc, dict):
             opencoa_doc = None
         if isinstance(opencoa_doc, dict):
             try:
