@@ -2,7 +2,7 @@
 
 mcp-name: io.github.Acta-Probata/acta-probata-mcp
 
-A Model Context Protocol server that exposes eight deterministic forensic tools for dietary
+A Model Context Protocol server that exposes ten deterministic forensic tools for dietary
 supplement documents. Each tool is a pure function: no network access, no model call, no file
 read. Every answer carries a status, the AP-M specifications it rests on, the arithmetic it
 performed, the primary source of each constant, its limitations and the canonical specification URLs.
@@ -52,7 +52,7 @@ claude mcp add acta-probata -- uvx acta-probata-mcp
 Add a stdio server with the command `uvx` and the argument `acta-probata-mcp`, or
 `acta-probata-mcp` when the package is installed in the active Python environment.
 
-## The eight tools
+## The ten tools
 
 | Tool | Question it answers | Specifications |
 | --- | --- | --- |
@@ -62,6 +62,8 @@ Add a stdio server with the command `uvx` and the argument `acta-probata-mcp`, o
 | `check_capsule_capacity(total_active_mg, capsule_count, dosage_form, capsule_size, density_profile)` | Does the powder mass per capsule fit the fill window volume x density? Size 0, 00, 000; standard or high-density mineral; hard capsules only | AP-M02 |
 | `check_heavy_metals_loq(metal, daily_serving_g, loq_mg_kg, result_mg_kg, below_loq, matrix_type)` | What is the daily exposure `E` and how does it compare with Proposition 65, USP <2232>, Regulation (EU) 2023/915 and MOAH? | AP-M05, AP-M13 |
 | `check_eu_regulatory_status(ingredient_name, daily_dose_mg, population, supply_chain_authorized)` | Is the ingredient within its Union ceiling, under data protection, restricted by Annex III or under national vigilance? | AP-M33, AP-M35, AP-M36 |
+| `check_eu_health_claim(query, max_results)` | Search the EU register of rejected health claims (2 067 entries, Regulation (EC) No 1924/2006); the 1.6 MB table is loaded lazily on the first call. | AP-M18 |
+| `parse_and_audit_coa_text(coa_text, daily_serving_g)` | Audit a certificate of analysis text: mixed mass units, censored results, three strict heavy-metal verdicts against (EU) 2023/915, Prop 65 and USP <2232>, MOAH maximum levels of (EU) 2026/2695, the three-level By Input rule, UV-Vis on beta-NMN, ISO/IEC 17025 and Ph. Eur. 5.1.4 microbiology. | AP-M04, AP-M05, AP-M12, AP-M13, AP-M17 |
 | `audit_micronutrient_stack(items, jurisdiction)` | What do up to twelve products add up to, in IU and in mg, against the EFSA and US upper levels, and which interactions appear? | AP-M35 |
 | `verify_opencoa_document(document)` | Does an OpenCOA v1.0.1 certificate hold: scope, by input, censored results, exposure, accreditation scope, methods? | AP-M04, AP-M11, AP-M15 |
 
@@ -107,6 +109,18 @@ call it on a full label, and never override the authoritative total or a
 `INSUFFICIENT_DATA`, pass `serving_size_capsules` or include the serving-size line, or conclude that
 the evidence is insufficient.
 
+## Real-world benchmark (H2 splits, published results)
+
+Every payload stays under 2 000 characters (measured max 1 875 on the sealed Round 2 split) and every
+parser bound stays under 25 ms on 20 kB adversarial strings (measured max 13.8 ms Python, 6.2 ms JS).
+
+- Round 1 (`n = 68`) was **blocked by our own gates**: S4 certificates scored 4/8 and the release was frozen.
+- Round 2 after class-level generalisation (`n = 100`, single blind run, sealed SHA-256 `3875b253…`):
+  S1 48/50 (96 %) Python and 49/50 (98 %) JS, S2 20/20 (100 %), S3 14/14 (100 %), S4 16/16 (100 %),
+  0 crashes, 0 verdict divergences between the Python and JavaScript engines.
+- Known limits targeted for 2.1.1: four sub-field divergences between the engines on abstained labels or a
+  French two-column header, and serving-size adjectives before the form (`1 White Caplets`).
+
 ## Resources
 
 | URI | Content |
@@ -127,7 +141,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite covers the eight tools and their anti-false-positive traps (di-magnesium malate never
+The suite covers the ten tools and their anti-false-positive traps (di-magnesium malate never
 flagged, a censored result is not a zero, a softgel never raises a capsule warning, a high
 percentage of the daily value is not a violation), a real protocol exchange over the server
 (`list_tools`, `call_tool`, `list_resources`, `read_resource`), a lexical audit and the numeric

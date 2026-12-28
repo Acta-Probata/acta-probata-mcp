@@ -16,7 +16,7 @@ def _load(name):
 
 def test_core_manifest_matches_the_files_on_disk():
     manifest = _load("sha256sums.json")
-    assert manifest["core_version"] == "2.0.0"
+    assert manifest["core_version"] == "2.1.0"
     for name, expected in manifest["files"].items():
         payload = (CORE / name).read_bytes()
         assert hashlib.sha256(payload).hexdigest() == expected["sha256"], name
