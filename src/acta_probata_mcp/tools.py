@@ -1017,7 +1017,7 @@ TOOLS = {
 # 8 · Free-text label parser (AP-M01, AP-M02, AP-M03, AP-M08)
 # ---------------------------------------------------------------------------
 
-_LABEL_MASS = re.compile(r"(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?![a-z])", re.IGNORECASE)
+_LABEL_MASS = re.compile(r"(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?!\w)", re.IGNORECASE)
 _LABEL_SERVING = re.compile(
     r"(?:serving\s*size|portion\s*journali[eè]re|verzehrempfehlung)\s*:?\s*(?P<count>\d{1,3})\s*(?:\([^)]*\)\s*)?"
     r"(?P<form>capsules?|softgels?|tablets?|caplets?|gummies|scoops?|veg(?:gie)?\s*caps?|vcaps?|g[ée]lules?|kapseln?|tabletten?|weichkapseln?|fruchtgummis?|gommes?|comprim[ée]s?)",
@@ -1049,6 +1049,29 @@ def _canon_form(raw: str) -> str:
     return lowered
 
 
+_FORM_GUESS = (
+    (re.compile(r"\b(?:g[ée]lules?|kapseln?|capsules?|vegg?ie?\s*caps?|vcaps?)\b", re.IGNORECASE), "hard_capsule"),
+    (re.compile(r"\b(?:softgels?|weichkapseln?|capsule\s+molle)\b", re.IGNORECASE), "softgel"),
+    (re.compile(r"\b(?:tablets?|tabletten?|comprim[ée]s?|caplets?|caplet)\b", re.IGNORECASE), "tablet"),
+    (re.compile(r"\b(?:gummies|gummy|gommes?|fruchtgummis?)\b", re.IGNORECASE), "gummy"),
+    (re.compile(r"\b(?:scoops?|poudre|pulver|messl[oö]ffel|cuill[èe]re|grams?)\b", re.IGNORECASE), "powder_scoop"),
+    (re.compile(r"\b(?:ml|drops?|gouttes?|tropfen|teaspoons?|tsp)\b", re.IGNORECASE), "liquid_drop"),
+    (re.compile(r"\b(?:sachets?|sticks?|beutel|packets?)\b", re.IGNORECASE), "sachet"),
+)
+
+
+def _guess_dosage_form(text: str, form: str) -> str:
+    canon = _canon_form(form) if form else ""
+    mapping = {"capsule": "hard_capsule", "tablet": "tablet", "softgel": "softgel", "gummy": "gummy",
+               "scoop": "powder_scoop", "liquid": "liquid_drop", "sachet": "sachet"}
+    if canon in mapping:
+        return mapping[canon]
+    for pattern, value in _FORM_GUESS:
+        if pattern.search(text or ""):
+            return value
+    return "unknown"
+
+
 def _find_serving(text: str):
     match = _LABEL_SERVING.search(text)
     if match:
@@ -1076,7 +1099,7 @@ def _label_rows(label_text: str) -> list[dict]:
     """Split free text into rows, each carrying its mass tokens in mg (IU excluded from the mass)."""
     rows: list[dict] = []
     for raw in str(label_text or "").splitlines():
-        line = raw.strip()
+        line = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}\b)", "", raw).strip()
         if not line:
             continue
         tokens = []
@@ -1084,7 +1107,7 @@ def _label_rows(label_text: str) -> list[dict]:
             unit = match.group("unit").lower()
             value = _label_number(match.group("value"))
             mg = value * MASS_TO_MG[unit] if unit in MASS_TO_MG else None
-            before = line[max(0, match.start() - 24):match.start()]
+            before = line[max(0, match.start() - 70):match.start()]
             tokens.append(
                 {
                     "raw": match.group(0),
@@ -1338,6 +1361,7 @@ def parse_and_audit_label_text(
     # Serving line and truncation guard. A label amputated of its serving-size line, or a text with no
     # usable ingredient line, never receives a PASS or WARN verdict.
     capsules, form = _find_serving(text)
+    upfront_form = _guess_dosage_form(text, form)
     explicit_capsules = 0
     if serving_size_capsules is not None:
         try:
@@ -1423,6 +1447,9 @@ def parse_and_audit_label_text(
                 "reading": capsule["calculations"].get("reading"),
             }
         )
+    if capsule_fill is None and upfront_form not in ("hard_capsule", "unknown"):
+        capsule_fill = {"status": "NOT_APPLICABLE", "reason": f"dosage_form={upfront_form}", "dosage_form": upfront_form,
+                        "reading": f"Two-piece hard-capsule fill window does not apply to {upfront_form}."}
     if capsule_fill is None and locals().get("capsule_na"):
         capsule_fill = {"status": "NOT_APPLICABLE", "reason": capsule_na["reason"], "dosage_form": capsule_na["dosage_form"], "reading": capsule_na["reading"]}
     calculations = {

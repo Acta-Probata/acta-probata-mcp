@@ -488,7 +488,8 @@ def test_label_parser_handles_a_powder_serving_without_capsule_window():
     powder = parse_and_audit_label_text("Serving size: 1 scoop\nSpirulina 2000 mg\nChlorella 1500 mg")
     assert powder["calculations"]["counted_powder_mg"] == 3500.0
     capsule = powder["calculations"].get("capsule_fill") or {}
-    assert capsule.get("dosage_form") == "powder"
+    assert capsule.get("status") == "NOT_APPLICABLE"
+    assert capsule.get("reason") == "dosage_form=powder_scoop"
 
 
 # ---------------------------------------------------------------------------
