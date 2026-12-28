@@ -156,12 +156,17 @@ def test_web_protocol_and_cli_parity_for_the_truncation_guard():
 def test_tool_descriptions_carry_the_entry_point_contract():
     server = build_server()
     tools = {tool.name: tool for tool in _run(server.list_tools())}
+    ordered = list(_run(server.list_tools()))
+    assert ordered[0].name == "evaluate_evidence_readiness"
+    assert ordered[0].description.startswith("DEFAULT FIRST CALL for any supplement evaluation.")
+    for tool in ordered[1:]:
+        assert tool.description.startswith("[Single-check sub-tool"), tool.name
     parse = tools["parse_and_audit_label_text"]
-    assert parse.description.startswith("PRIMARY ENTRY POINT for any supplement label text.")
+    assert "Full label audit with the verbatim label text" in parse.description
     assert "Do NOT call check_capsule_capacity separately" in parse.description
     assert "NEVER override authoritative_total_mg_per_capsule with mental arithmetic" in parse.description
     capsule = tools["check_capsule_capacity"]
-    assert capsule.description.startswith("LOW-LEVEL CALCULATOR ONLY")
+    assert "LOW-LEVEL CALCULATOR ONLY" in capsule.description
     assert "call parse_and_audit_label_text instead" in capsule.description
     assert "serving_size_capsules" in parse.inputSchema["properties"]
 

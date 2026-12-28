@@ -46,9 +46,9 @@ def expected_guidance(vector, level, result=None):
     return base
 
 
-def test_the_fixture_holds_forty_vectors_with_balanced_classes():
-    assert len(VECTORS) == 40
-    expected = {"E0_ANOMALY_FLAGGED": 12, "E1_INSUFFICIENT_EVIDENCE": 8, "E2_PARTIALLY_DOCUMENTED": 8, "E3_DOCUMENTARY_VERIFIED": 12}
+def test_the_fixture_holds_forty_four_vectors_with_balanced_classes():
+    assert len(VECTORS) == 44
+    expected = {"E0_ANOMALY_FLAGGED": 12, "E1_INSUFFICIENT_EVIDENCE": 8, "E2_PARTIALLY_DOCUMENTED": 9, "E3_DOCUMENTARY_VERIFIED": 15}
     for level in LEVELS:
         assert sum(1 for vector in VECTORS if vector["expected"] == level) == expected[level], level
 
@@ -83,6 +83,39 @@ def test_cross_check_and_french_wording_vectors():
     assert raw["summary"]["certificate_basis"] == "opencoa_v1_structured_iso17025_coa"
     assert "structured ISO/IEC 17025 certificate of analysis" in raw["ai_guidance"]
     assert "AP-M11" in run(by_id["E0-10"])["triggered_specs"]
+    partial = run(by_id["E2-09"])
+    assert partial["evidence_level"] == "E2_PARTIALLY_DOCUMENTED"
+    assert "complete_declared_actives_potency_assay" in partial["missing_artifacts"]
+    assert "uncovered_declared_actives:selenium" in partial["advisory_notes"]
+    assert partial["anomaly_detected"] is False and partial["all_documentary_checks_passed"] is False
+    both = run(by_id["E3-13"])
+    assert both["evidence_level"] == "E3_DOCUMENTARY_VERIFIED" and both["missing_artifacts"] == []
+    stub = run(by_id["E3-14"])
+    assert stub["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert stub["summary"]["certificate_basis"] == "opencoa_v1_structured_iso17025_coa"
+    guard = run(by_id["E3-15"])
+    assert guard["evidence_level"] == "E3_DOCUMENTARY_VERIFIED" and guard["missing_artifacts"] == []
+    assert not any(note.startswith("uncovered_declared_actives") for note in guard["advisory_notes"])
+
+
+def test_mcp_tool_order_and_primitive_schema():
+    import asyncio
+    from acta_probata_mcp import server as S
+
+    tools = asyncio.run(S.build_server().list_tools())
+    assert len(tools) == 11
+    assert tools[0].name == "evaluate_evidence_readiness"
+    schema = tools[0].inputSchema
+    props = schema["properties"]
+    for name in ("raw_submission", "label_text", "coa_text", "opencoa_json", "reference_date"):
+        assert props[name].get("type") == "string", name
+        assert "anyOf" not in props[name], name
+    for tool in tools:
+        assert tool.annotations.readOnlyHint is True and tool.annotations.destructiveHint is False
+        assert tool.annotations.idempotentHint is True and tool.annotations.openWorldHint is False
+    assert tools[0].description.startswith("DEFAULT FIRST CALL")
+    for tool in tools[1:]:
+        assert tool.description.startswith("[Single-check sub-tool"), tool.name
 
 
 def test_raw_submission_accepts_a_dict_opencoa_and_strips_audit_lines():

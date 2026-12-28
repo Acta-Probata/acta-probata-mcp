@@ -1938,8 +1938,18 @@ _COA_MICRO_DEFAULT_LABELS = {
 }
 
 
+_MARKER_RE_CACHE: dict = {}
+
+
 def _marker_re(labels) -> re.Pattern:
-    return re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(str(label)) for label in labels) + r")(?![a-z0-9])", re.IGNORECASE)
+    """Case-sensitive marker regex (callers pass lowercased text); cached per label tuple."""
+    key = tuple(labels)
+    cached = _MARKER_RE_CACHE.get(key)
+    if cached is None:
+        compiled = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(str(label)) for label in labels) + r")(?![a-z0-9])")
+        _MARKER_RE_CACHE[key] = compiled
+        cached = compiled
+    return cached
 _COA_METHOD = re.compile(r"\bhplc\b|\buhplc\b|\buplc\b|lc-ms|gc-ms|icp-ms|icp-oes|\bnmr\b|\belisa\b|aoac|ph\.\s*eur", re.IGNORECASE)
 _COA_SERVING = re.compile(r"daily serving\s*(?P<value>\d{1,5}(?:[.,]\d{1,2})?)\s*g\b", re.IGNORECASE)
 _COA_SCI = re.compile(r"(?P<mantissa>\d+(?:[.,]\d+)?)\s*(?:e\s*\+?\s*(?P<exp>\d{1,3})|[x×]\s*10\^\s*(?P<exp2>\d{1,3})|10\^\s*(?P<exp3>\d{1,3}))", re.IGNORECASE)
@@ -2422,6 +2432,59 @@ def _efsa_ul_notes(label: dict | None) -> list:
     return found
 
 
+_EVID_QUANTITY_RE = re.compile(r"(?<!\d)\d{1,5}(?:[.,]\d+)?\s*(?:mg|\u00b5g|\u03bcg|ug|mcg|\bg\b|iu|ui)\b", re.IGNORECASE)
+_EVID_INACTIVE_SECTION_RE = re.compile(
+    r"^\s*(?:other ingredients?|excipients?|inactive ingredients?|ingr[\u00e9e]dients? inactifs?|sonstige bestandteile|hilfsstoffe|"
+    r"capsule shell|enveloppe|allergens?|allerg[\u00e8e]nes?|free from|contains no|ne contient pas|does not contain|sans gluten)",
+    re.IGNORECASE)
+_EVID_PLACEHOLDER_TEXTS = {"", "none", "null", "n/a", "na", "not provided", "not available", "absent", "see opencoa",
+                           "provided in opencoa", "-", "\u2014"}
+_EVID_COA_ANALYTICAL_RE = re.compile(
+    r"(?<!\d)\d{1,5}(?:[.,]\d+)?\s*(?:%|mg|\u00b5g|\u03bcg|ug|mcg|\bg\b)\b|cfu|ufc|kbe|\bpass\b|conform|<\s*\d|loq|hplc|icp|chromatograph", re.IGNORECASE)
+_EVID_COA_BLOCKING_RE = re.compile(r"raw\s*material|mati[\u00e8e]re\s*premi[\u00e8e]re|rohstoff|by[\s-]*input|uv[\s/-]*vis|aoac\s*995\.16", re.IGNORECASE)
+
+
+def _extract_quantified_label_families(label_text: str | None) -> set:
+    """Canonical active families declared WITH an explicit quantity; inactive sections and marketing are ignored."""
+    families = set()
+    in_inactive = False
+    for raw in (label_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            in_inactive = False
+            continue
+        if _EVID_INACTIVE_SECTION_RE.match(line):
+            in_inactive = True
+            continue
+        if in_inactive:
+            if _EVID_QUANTITY_RE.search(line):
+                in_inactive = False
+            else:
+                continue
+        if not _EVID_QUANTITY_RE.search(line):
+            continue
+        families |= _analyte_families_in(line)
+    return families
+
+
+def _is_placeholder_text(value: str | None) -> bool:
+    if value is None:
+        return True
+    compact = re.sub(r"\s+", " ", value.strip().strip(".,;:")).lower()
+    return compact in _EVID_PLACEHOLDER_TEXTS
+
+
+def _sanitize_coa_text(coa_text: str | None, has_valid_opencoa: bool) -> str | None:
+    """Drop placeholder COA texts and non-analytical stubs when a valid OpenCOA already covers the file."""
+    if coa_text is None:
+        return None
+    if _is_placeholder_text(coa_text):
+        return None
+    if has_valid_opencoa and not _EVID_COA_ANALYTICAL_RE.search(coa_text) and not _EVID_COA_BLOCKING_RE.search(coa_text):
+        return None
+    return coa_text
+
+
 def evaluate_evidence_readiness(
     label_text: str | None = None,
     coa_text: str | None = None,
@@ -2473,6 +2536,8 @@ def evaluate_evidence_readiness(
     clean_label = label_text.strip() if isinstance(label_text, str) and label_text.strip() else None
     clean_coa = coa_text.strip() if isinstance(coa_text, str) and coa_text.strip() else None
     clean_opencoa = opencoa_json.strip() if isinstance(opencoa_json, str) and opencoa_json.strip() else None
+    if clean_opencoa is not None and clean_opencoa.strip("{}").strip().lower() in {"", "null", "none", "n/a", "na"}:
+        clean_opencoa = None
 
     label = parse_and_audit_label_text(clean_label, reference_date=reference) if clean_label else None
     serving = float(daily_serving_g) if isinstance(daily_serving_g, (int, float)) and daily_serving_g else None
@@ -2499,6 +2564,10 @@ def evaluate_evidence_readiness(
                 opencoa = None
         if opencoa_doc is None and opencoa is None:
             opencoa_unparseable = True
+    sanitized_coa = _sanitize_coa_text(clean_coa, opencoa is not None)
+    if sanitized_coa != clean_coa:
+        clean_coa = sanitized_coa
+        coa = parse_and_audit_coa_text(clean_coa, serving, reference_date=reference) if clean_coa else None
 
     e0: list[str] = []
     e1: list[str] = []
@@ -2575,6 +2644,8 @@ def evaluate_evidence_readiness(
                 e2.append("by_input_botanical_exception")
                 notes.append("botanical_by_input_documented_exception")
                 missing.add("separative_potency_assay_hplc")
+            elif opencoa is not None and coa.get("coa_scope") != "raw_material":
+                notes.append("coa_text_insufficient_covered_by_opencoa")
             else:
                 e1.append("coa_insufficient")
                 specs.add("AP-M04")
@@ -2680,12 +2751,22 @@ def evaluate_evidence_readiness(
                     specs.add("AP-M04")
                     break
 
+    cert_families: set = set()
     if label is not None and (clean_coa or opencoa_doc is not None):
         cert_families = _certificate_analyte_families(clean_coa, opencoa_doc)
         label_families = _analyte_families_in(clean_label)
         if cert_families and not (cert_families & label_families):
             e0.append("coa_label_analyte_mismatch")
             specs.add("AP-M04")
+
+    if label is not None and (coa is not None or opencoa_doc is not None):
+        declared = _extract_quantified_label_families(clean_label)
+        assayed = cert_families
+        uncovered = declared - assayed
+        if len(declared) >= 2 and assayed and uncovered:
+            e2.append("declared_actives_partial_assay")
+            missing.add("complete_declared_actives_potency_assay")
+            notes.append("uncovered_declared_actives:" + ",".join(sorted(uncovered)))
 
     if e0:
         level = "E0_ANOMALY_FLAGGED"
