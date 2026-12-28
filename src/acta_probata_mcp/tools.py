@@ -1020,14 +1020,16 @@ TOOLS = {
 _LABEL_MASS = re.compile(r"(?P<value>\d{1,7}(?:[.,]\d{1,4})?)\s{0,3}(?P<unit>mcg|mg|ug|µg|μg|g|iu)(?!\w)", re.IGNORECASE)
 _LABEL_SERVING = re.compile(
     r"(?:serving\s*size|portion\s*journali[eè]re|verzehrempfehlung)\s*:?\s*(?P<count>\d{1,3})\s*(?:\([^)]*\)\s*)?"
-    r"(?P<form>capsules?|softgels?|tablets?|caplets?|gummies|scoops?|veg(?:gie)?\s*caps?|vcaps?|g[ée]lules?|kapseln?|tabletten?|weichkapseln?|fruchtgummis?|gommes?|comprim[ée]s?)",
+    r"(?:(?:vegetarian|plant|veggie|veg|hpmc|gelatin|hypromellose|soft)\s+)?"
+    r"(?P<form>capsules?|softgels?|tablets?|caplets?|gumm(?:yies|ies|y)|scoops?|grams?|veg(?:gie)?\s*caps?|vcaps?|g[ée]lules?|kapseln?|tabletten?|weichkapseln?|fruchtgummis?|gommes?|comprim[ée]s?)",
     re.IGNORECASE,
 )
 _SERVING_ALT = (
     re.compile(r"pro\s*tagesdosis\s*\(\s*(?P<count>\d{1,3})\s*(?P<form>kapseln?|tabletten?|softgels?)\s*\)", re.IGNORECASE),
     re.compile(r"pour\s+(?P<count>\d{1,3})\s*(?P<form>g[ée]lules?|comprim[ée]s?|capsules?|softgels?|sachets?)", re.IGNORECASE),
     re.compile(r"\b(?P<count>1|2|3|4)\s*(?:veg(?:gie)?\s*caps?|vcaps?)\b", re.IGNORECASE),
-    re.compile(r"\b(?P<count>1|2|3|4)\s*(?P<form>tablets?|softgels?|gummies|scoops?|sachets?)\b", re.IGNORECASE),
+    re.compile(r"\b(?P<count>1|2|3|4)\s*(?P<form>tablets?|softgels?|gumm(?:yies|ies|y)|scoops?|sachets?)\b", re.IGNORECASE),
+    re.compile(r"\b(?P<count>1|2|3|4)\s+(?P<form>vegetarian\s+caps(?:ules?)?|plant\s+caps(?:ules?)?)", re.IGNORECASE),
     re.compile(r"\bpro\s+(?P<form>kapsel|tablette)\b", re.IGNORECASE),
     re.compile(r"\bpar\s+(?P<form>g[ée]lule|comprim[ée])\b", re.IGNORECASE),
 )
@@ -1035,6 +1037,7 @@ _FORM_CANON = (
     ("softgel", "softgel"), ("weichkapsel", "softgel"), ("capsule molle", "softgel"),
     ("gummy", "gummy"), ("gummies", "gummy"), ("gomme", "gummy"), ("fruchtgummi", "gummy"),
     ("scoop", "scoop"), ("poudre", "scoop"), ("pulver", "scoop"), ("messl", "scoop"), ("cuill", "scoop"),
+    ("gram", "scoop"),
     ("tablet", "tablet"), ("tablette", "tablet"), ("tabletten", "tablet"), ("comprim", "tablet"), ("caplet", "tablet"),
     ("caps", "capsule"), ("gélule", "capsule"), ("gelule", "capsule"), ("kapsel", "capsule"),
     ("sachet", "sachet"), ("stick", "sachet"), ("beutel", "sachet"), ("drop", "liquid"), ("goutte", "liquid"), ("tropfen", "liquid"),
@@ -1095,9 +1098,70 @@ def _label_number(text: str) -> float:
     return float(text.replace(",", "."))
 
 
-def _label_rows(label_text: str) -> list[dict]:
+_COLUMN_SEP = re.compile(r"[|\t]")
+_COLUMN_COUNT = re.compile(r"(?P<count>\d{1,3})\s*(?:kapseln?|capsules?|tabletten?|g[ée]lules?|comprim[ée]s?|softgels?)", re.IGNORECASE)
+_COLUMN_UNIT1 = re.compile(
+    r"par\s+g[ée]lule|pro\s+kapsel|per\s+(?:capsule|tablet|softgel)|pour\s+1\b|pro\s+tagesdosis|per\s+serving",
+    re.IGNORECASE,
+)
+
+
+def _column_counts(line: str):
+    """Header counts of a two-column table ('Par gelule | Pour 2 gelules | % AR'); None when not a header."""
+    cells = [cell.strip() for cell in _COLUMN_SEP.split(line)]
+    if len(cells) < 2 or any(_LABEL_MASS.search(cell) for cell in cells):
+        return None
+    counts = []
+    for cell in cells:
+        low = cell.lower()
+        if "%" in low or "nrv" in low or " ar" in low or "reference" in low:
+            counts.append(0)
+            continue
+        match = _COLUMN_COUNT.search(low)
+        if match:
+            counts.append(int(match.group("count")))
+            continue
+        if _COLUMN_UNIT1.search(low):
+            counts.append(1)
+            continue
+        counts.append(None)
+    if not any(count for count in counts if count):
+        return None
+    return counts
+
+
+def _select_column(line: str, tokens: list, counts, serving_units):
+    """Keep a single mass column (the one aligned on the serving count), never the sum of columns."""
+    if len(tokens) < 2 or not counts:
+        return tokens
+    cells = [cell.strip() for cell in _COLUMN_SEP.split(line)]
+    if len(cells) != len(counts):
+        return tokens
+    spans, cursor = [], 0
+    for cell in cells:
+        start = line.find(cell, cursor)
+        if start < 0:
+            return tokens
+        spans.append((start, start + len(cell)))
+        cursor = start + len(cell)
+    per_cell = [[token for token in tokens if start <= token["pos"] <= end] for start, end in spans]
+    if sum(1 for group in per_cell if group) < 2:
+        return tokens
+    chosen = None
+    if serving_units:
+        for index, count in enumerate(counts):
+            if count == serving_units and per_cell[index]:
+                chosen = index
+                break
+    if chosen is None:
+        chosen = next((index for index, group in enumerate(per_cell) if group), None)
+    return per_cell[chosen] if chosen is not None else tokens
+
+
+def _label_rows(label_text: str, serving_units=None) -> list[dict]:
     """Split free text into rows, each carrying its mass tokens in mg (IU excluded from the mass)."""
     rows: list[dict] = []
+    columns = None
     for raw in str(label_text or "").splitlines():
         line = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}\b)", "", raw).strip()
         if not line:
@@ -1115,8 +1179,15 @@ def _label_rows(label_text: str) -> list[dict]:
                     "unit": unit,
                     "mg": mg,
                     "equivalence": bool(_EQUIVALENCE.search(before)),
+                    "pos": match.start(),
                 }
             )
+        if not tokens:
+            header = _column_counts(line)
+            if header is not None:
+                columns = header
+        elif columns:
+            tokens = _select_column(line, tokens, columns, serving_units)
         rows.append({"text": line, "tokens": tokens})
     return rows
 
@@ -1189,7 +1260,8 @@ def parse_and_audit_label_text(
             ["An empty label carries no computation."],
         )
 
-    rows = _label_rows(text)
+    probe_capsules, _probe_form = _find_serving(text)
+    rows = _label_rows(text, probe_capsules)
     if len(text) > 20000:
         return _result(
             "INVALID",
@@ -1263,6 +1335,15 @@ def parse_and_audit_label_text(
         # Salt versus elemental mass: the salt name is resolved, then the compound and the elemental mass.
         salt_key = _resolve_salt(line)
         if salt_key is not None and len(masses) >= 2 and _ELEMENTAL_CUE.search(line):
+            lowered_salt_line = line.lower()
+            anchor_alias = next(
+                (alias for alias in sorted(SALT_ALIASES, key=len, reverse=True) if alias in lowered_salt_line),
+                None,
+            )
+            anchor = lowered_salt_line.find(anchor_alias) if anchor_alias else -1
+            local_masses = [token for token in masses if token["pos"] > anchor] if anchor >= 0 else []
+            if len(local_masses) >= 2:
+                masses = local_masses
             # a salt mass is always larger than the elemental share it carries: the larger mass is the
             # compound, the smaller one the elemental mass, whatever the order on the line
             ordered_tokens = sorted(masses, key=lambda token: token["mg"], reverse=True)
@@ -1458,6 +1539,9 @@ def parse_and_audit_label_text(
                         "reading": f"Two-piece hard-capsule fill window does not apply to {upfront_form}."}
     if capsule_fill is None and locals().get("capsule_na"):
         capsule_fill = {"status": "NOT_APPLICABLE", "reason": capsule_na["reason"], "dosage_form": capsule_na["dosage_form"], "reading": capsule_na["reading"]}
+    if capsule_fill is None and insufficient:
+        capsule_fill = {"status": "NOT_APPLICABLE", "reason": "insufficient_data", "dosage_form": upfront_form,
+                        "reading": "Label text insufficient (missing mass or serving line): the hard-capsule fill window is not evaluated."}
     calculations = {
         "counted_powder_mg": round(counted_mg, 3),
         "capsules_per_serving": capsules,
