@@ -161,11 +161,11 @@ def health_claims_probe() -> dict:
 
 def main() -> int:
     CORE.mkdir(parents=True, exist_ok=True)
-    (CORE / "efsa_ul_and_national_limits_v2.json").write_text(json.dumps(limits_table(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    # efsa_ul_and_national_limits_v2.json is built from the official EFSA DRV Finder export
+    # (actaprobata-site/scripts/build_core_efsa_ul.py) and mirrored here; it is not regenerated here.
     (CORE / "eu_annex_iii_and_novel_food_v2.json").write_text(json.dumps(annex_and_novel(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     probe = health_claims_probe()
     (CORE / "eu_rejected_health_claims_v2.json").write_text(json.dumps(probe, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    print("limits:", len(limits_table()["nutrients"]), "nutrients")
     print("annex_iii:", len(annex_and_novel()["annex_iii"]), "novel:", len(annex_and_novel()["novel_foods"]))
     print("health claims probe:", probe["status"], probe["http_status"], probe["error"])
     return 0
