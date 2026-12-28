@@ -2,7 +2,7 @@
 
 mcp-name: io.github.Acta-Probata/acta-probata-mcp
 
-A Model Context Protocol server that exposes ten deterministic forensic tools for dietary
+A Model Context Protocol server that exposes eleven deterministic forensic tools for dietary
 supplement documents. Each tool is a pure function: no network access, no model call, no file
 read. Every answer carries a status, the AP-M specifications it rests on, the arithmetic it
 performed, the primary source of each constant, its limitations and the canonical specification URLs.
@@ -52,10 +52,11 @@ claude mcp add acta-probata -- uvx acta-probata-mcp
 Add a stdio server with the command `uvx` and the argument `acta-probata-mcp`, or
 `acta-probata-mcp` when the package is installed in the active Python environment.
 
-## The ten tools
+## The eleven tools
 
 | Tool | Question it answers | Specifications |
 | --- | --- | --- |
+| `evaluate_evidence_readiness(raw_submission, label_text, coa_text, opencoa_json, daily_serving_g, reference_date)` | What is the documentary evidence readiness of a supplement file (E0 to E3): label arithmetic, certificate analyte and potency cross-check, declared-actives coverage, EU flags, in one deterministic call? | AP-M02, AP-M03, AP-M04, AP-M05, AP-M11, AP-M12, AP-M13, AP-M17, AP-M33 |
 | `parse_and_audit_label_text(label_text, capsule_size, density_profile)` | What does a whole label printed as free text add up to? Counted powder mass per capsule (equivalence statements and IU excluded), proprietary blend bounds, salt versus elemental mass, standardised extract percentages | AP-M01, AP-M02, AP-M03, AP-M08 |
 | `check_stoichiometry(salt_type, compound_mg, elemental_mg)` | Can this compound mass carry this elemental mass? Theoretical share of 14 reference salts with hydration states; di-magnesium malate accepted up to 23% magnesium | AP-M03, AP-M08 |
 | `check_proprietary_blend(total_blend_mg, ingredient_count, target_rank)` | What is the strict bound `a_k <= W / k` of the k-th ingredient of a descending blend? | AP-M01 |
@@ -118,10 +119,11 @@ parser bound stays under 25 ms on 20 kB adversarial strings (measured max 13.8 m
 - Round 2 after class-level generalisation (`n = 100`, single blind run, sealed SHA-256 `3875b253…`):
   S1 48/50 (96 %) Python and 49/50 (98 %) JS, S2 20/20 (100 %), S3 14/14 (100 %), S4 16/16 (100 %),
   0 crashes, 0 verdict divergences between the Python and JavaScript engines.
-- Version 2.1.1 replaces the frozen regulatory clock with the system date (MOAH applies from 2027-01-01,
-  beta-NMN from 2027-01-04, the monacolin transitional period ends 2027-12-29), accepts up to two serving-size
-  adjectives before the form (`1 White Caplets`), and aligns the Python and JavaScript engines on abstained
-  labels and on an explicit `Serving size:` line. The archived H2-R2 blind scores stay those of 2.1.0.
+- Version 2.2.0 adds the `evaluate_evidence_readiness` evidence gate (states E0 to E3, `raw_submission` verbatim
+  input, 56 canonical vectors, 0 divergence Python to JavaScript), the Regulation (EC) No 1924/2006 Article 12(c)
+  practitioner endorsement detector with its `authority_halo_unverified` advisory, worst-case-wins heavy metals,
+  the elemental-in-salt capsule deduplication and the ReDoS hardening below 13 ms. Earlier release notes live in
+  `CHANGELOG.md`.
 
 ## Resources
 
@@ -143,7 +145,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite covers the ten tools and their anti-false-positive traps (di-magnesium malate never
+The suite covers the eleven tools and their anti-false-positive traps (di-magnesium malate never
 flagged, a censored result is not a zero, a softgel never raises a capsule warning, a high
 percentage of the daily value is not a violation), a real protocol exchange over the server
 (`list_tools`, `call_tool`, `list_resources`, `read_resource`), a lexical audit and the numeric

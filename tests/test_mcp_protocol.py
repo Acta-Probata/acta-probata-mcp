@@ -17,6 +17,7 @@ EXPECTED_TOOLS = {
     "verify_opencoa_document",
     "check_eu_health_claim",
     "parse_and_audit_coa_text",
+    "evaluate_evidence_readiness",
 }
 
 
@@ -69,12 +70,16 @@ def test_call_tool_returns_a_json_payload_for_each_tool():
         "parse_and_audit_label_text": {"label_text": "Serving size: 1 capsule\nZinc 15 mg"},
         "check_eu_health_claim": {"query": "isomaltulose"},
         "parse_and_audit_coa_text": {"coa_text": "Certificate of analysis\nLead (Pb) 0.12 mg/kg (LOQ 0.10 mg/kg)", "daily_serving_g": 2},
+        "evaluate_evidence_readiness": {"label_text": "Serving size: 1 capsule\nCoenzyme Q10 100 mg"},
     }
     assert set(calls) == EXPECTED_TOOLS
     for name, arguments in calls.items():
         result = _run(server.call_tool(name, arguments))
         text = _blocks(result)[0].text
         payload = json.loads(text)
+        if name == "evaluate_evidence_readiness":
+            assert payload["evidence_level"].startswith("E")
+            continue
         assert payload["status"] in ("PASS", "INFO", "INSUFFICIENT_DATA", "WARN", "CRITICAL", "INVALID"), name
         assert payload["verdict_class"] in ("PROVEN_ARITHMETIC_ANOMALY", "PROBABLE_ANOMALY", "INSUFFICIENT_DATA", "COMPLIANT_NO_ANOMALY_DETECTED"), name
         assert isinstance(payload["advisory_notes"], list), name
@@ -151,12 +156,17 @@ def test_web_protocol_and_cli_parity_for_the_truncation_guard():
 def test_tool_descriptions_carry_the_entry_point_contract():
     server = build_server()
     tools = {tool.name: tool for tool in _run(server.list_tools())}
+    ordered = list(_run(server.list_tools()))
+    assert ordered[0].name == "evaluate_evidence_readiness"
+    assert ordered[0].description.startswith("DEFAULT FIRST CALL for any supplement evaluation.")
+    for tool in ordered[1:]:
+        assert tool.description.startswith("[Single-check sub-tool"), tool.name
     parse = tools["parse_and_audit_label_text"]
-    assert parse.description.startswith("PRIMARY ENTRY POINT for any supplement label text.")
+    assert "Full label audit with the verbatim label text" in parse.description
     assert "Do NOT call check_capsule_capacity separately" in parse.description
     assert "NEVER override authoritative_total_mg_per_capsule with mental arithmetic" in parse.description
     capsule = tools["check_capsule_capacity"]
-    assert capsule.description.startswith("LOW-LEVEL CALCULATOR ONLY")
+    assert "LOW-LEVEL CALCULATOR ONLY" in capsule.description
     assert "call parse_and_audit_label_text instead" in capsule.description
     assert "serving_size_capsules" in parse.inputSchema["properties"]
 

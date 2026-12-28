@@ -17,7 +17,7 @@ from acta_probata_mcp.tools import (
 )
 
 
-def test_ten_tools_are_exported():
+def test_eleven_tools_are_exported():
     assert sorted(TOOLS) == [
         "audit_micronutrient_stack",
         "check_capsule_capacity",
@@ -26,6 +26,7 @@ def test_ten_tools_are_exported():
         "check_heavy_metals_loq",
         "check_proprietary_blend",
         "check_stoichiometry",
+        "evaluate_evidence_readiness",
         "parse_and_audit_coa_text",
         "parse_and_audit_label_text",
         "verify_opencoa_document",
