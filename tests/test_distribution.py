@@ -38,6 +38,16 @@ def test_official_registry_manifest():
     assert "remotes" not in server
 
 
+def test_readme_links_the_public_listings():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for url in (
+        "https://glama.ai/mcp/servers/oqdsw7ye6d",
+        "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Acta-Probata/acta-probata-mcp",
+        "https://osf.io/preprints/metaarxiv/h8tbq_v1",
+    ):
+        assert url in readme, url
+
+
 def test_glama_ownership_file():
     glama = json.loads((ROOT / "glama.json").read_text(encoding="utf-8"))
     assert glama["maintainers"] == ["actaprobata"]

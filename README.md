@@ -108,3 +108,11 @@ parity with `nutra-forensics-bench`.
 ## Licence and citation
 
 MIT. Citation metadata in `CITATION.cff`. Initiated and funded by Maison XIX through Acta Probata.
+
+## Listings and preprint
+
+- Glama: https://glama.ai/mcp/servers/oqdsw7ye6d
+- Official Model Context Protocol registry: `io.github.Acta-Probata/acta-probata-mcp` (https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Acta-Probata/acta-probata-mcp), manifest in `server.json`
+- PyPI: https://pypi.org/project/acta-probata-mcp/
+- Preprint submitted to MetaArXiv (h8tbq_v1): https://osf.io/preprints/metaarxiv/h8tbq_v1
+- Benchmark dataset: https://huggingface.co/datasets/Acta-Probata/nutra-forensics-bench
