@@ -7,3 +7,7 @@ __pycache__/
 build/
 dist/
 .env
+
+# Arcade worker virtual environment (never committed)
+integrations/arcade/.venv/
+integrations/arcade/**/__pycache__/
