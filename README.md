@@ -11,7 +11,7 @@ Version 1.2.0 adds a four-level epistemic verdict taxonomy (`verdict_class`), a 
 `advisory_notes`, a label truncation detector and an ambiguous salt hydration guard. Every answer
 carries `verdict_class` and `advisory_notes`.
 
-The constants mirror `actaprobata.org` release v1.1.3 (42 specifications, AP-M01 to AP-M42) and the
+The constants mirror `actaprobata.org` release v2.0.0 (42 specifications, AP-M01 to AP-M42) and the
 `nutra-forensics-bench` repository one to one; a test fails if a value drifts.
 
 ## Install

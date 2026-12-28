@@ -10,12 +10,12 @@ MCP_NAME = "io.github.Acta-Probata/acta-probata-mcp"
 def test_version_is_consistent_everywhere():
     from acta_probata_mcp import __version__
 
-    assert __version__ == "1.2.0"
-    assert 'version = "1.2.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version: "1.2.0"' in (ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    assert __version__ == "2.0.0"
+    assert 'version = "2.0.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version: 2.0.0' in (ROOT / "CITATION.cff").read_text(encoding="utf-8")
     server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
-    assert server["version"] == "1.2.0"
-    assert server["packages"][0]["version"] == "1.2.0"
+    assert server["version"] == "2.0.0"
+    assert server["packages"][0]["version"] == "2.0.0"
 
 
 def test_readme_carries_the_pypi_ownership_line():
