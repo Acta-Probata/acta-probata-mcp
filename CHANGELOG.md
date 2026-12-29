@@ -2,6 +2,16 @@
 
 All notable changes to `acta-probata-mcp`. Dates are UTC.
 
+## [2.2.1] - 2026-12-29
+
+- Regulatory citation correction: the magnesium L-threonate novel-food authorisation is Commission Implementing
+  Regulation (EU) 2024/2694 of 17 October 2024 (maximum 250 mg/day of magnesium; the core table carried an
+  incorrect regulation number).
+- Certificate analysis date: European laboratory date formats DD.MM.YYYY (Datum, Pruefdatum, Ausstellungsdatum,
+  Report Date) and DD/MM/YYYY (Date d'analyse) are recognised with a strict calendar check and normalised to ISO
+  YYYY-MM-DD, exposed as summary.analysis_date in evaluate_evidence_readiness (Python and JavaScript parity).
+- Canonical vectors: 58 (0 divergence Python to JavaScript).
+
 ## [2.2.0] - 2026-12-28
 
 - 11th tool `evaluate_evidence_readiness`, listed first, accepting `raw_submission` verbatim (label text, CoA text

@@ -46,9 +46,9 @@ def expected_guidance(vector, level, result=None):
     return base
 
 
-def test_the_fixture_holds_fifty_six_vectors_with_balanced_classes():
-    assert len(VECTORS) == 56
-    expected = {"E0_ANOMALY_FLAGGED": 16, "E1_INSUFFICIENT_EVIDENCE": 9, "E2_PARTIALLY_DOCUMENTED": 11, "E3_DOCUMENTARY_VERIFIED": 20}
+def test_the_fixture_holds_fifty_eight_vectors_with_balanced_classes():
+    assert len(VECTORS) == 58
+    expected = {"E0_ANOMALY_FLAGGED": 16, "E1_INSUFFICIENT_EVIDENCE": 9, "E2_PARTIALLY_DOCUMENTED": 11, "E3_DOCUMENTARY_VERIFIED": 22}
     for level in LEVELS:
         assert sum(1 for vector in VECTORS if vector["expected"] == level) == expected[level], level
 
@@ -279,3 +279,20 @@ def test_eleven_tools_are_declared_read_only():
     assert annotations.destructiveHint is False
     assert annotations.idempotentHint is True
     assert annotations.openWorldHint is False
+
+def test_european_laboratory_dates_are_normalised_to_iso():
+    by_id = {vector["id"]: vector for vector in VECTORS}
+    german = run(by_id["E3-21"])
+    assert german["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert german["summary"]["analysis_date"] == "2025-12-12"
+    assert "analysis_date" not in german["missing_artifacts"]
+    french = run(by_id["E3-22"])
+    assert french["evidence_level"] == "E3_DOCUMENTARY_VERIFIED"
+    assert french["summary"]["analysis_date"] == "2026-03-15"
+    assert "analysis_date" not in french["missing_artifacts"]
+    parsed = T.parse_and_audit_coa_text("Lead (Pb) 0.02 mg/kg\nDatum: 12.12.2025", daily_serving_g=1.0, reference_date="2026-12-29")
+    assert parsed["heavy_metal_verdicts"]["lead"] == "COMPLIANCE_VERIFIABLE"
+    signals = T._evidence_signals("Datum: 12.12.2025", None)
+    assert signals["analysis_date"] == "2025-12-12" and signals["date"] is True
+    assert T._evid_coa_date("31.02.2026") is None
+    assert T._evid_coa_date("Date d'analyse : 15/03/2026") == "2026-03-15"

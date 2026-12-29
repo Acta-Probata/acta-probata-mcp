@@ -2482,6 +2482,34 @@ def _opencoa_cas_controls(document: dict | None) -> list:
     return sorted(set(codes))
 
 
+_EVID_ISO_DATE = re.compile(r"(?<!\d)(20\d{2})-(\d{1,2})-(\d{1,2})(?!\d)")
+_EVID_EU_DATE = re.compile(r"(?<!\d)(\d{1,2})[./](\d{1,2})[./](20\d{2})(?!\d)")
+_EVID_MONTH_DAYS = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def _evid_date_valid(year: int, month: int, day: int) -> bool:
+    if not (2000 <= year <= 2099 and 1 <= month <= 12 and 1 <= day <= 31):
+        return False
+    limit = _EVID_MONTH_DAYS[month - 1]
+    if month == 2 and not (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)):
+        limit = 28
+    return day <= limit
+
+
+def _evid_coa_date(text: str | None) -> str | None:
+    """European laboratory date formats (DD.MM.YYYY, DD/MM/YYYY) and ISO YYYY-MM-DD, normalised to ISO."""
+    body = str(text or "")
+    for match in _EVID_ISO_DATE.finditer(body):
+        year, month, day = (int(part) for part in match.groups())
+        if _evid_date_valid(year, month, day):
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    for match in _EVID_EU_DATE.finditer(body):
+        day, month, year = (int(part) for part in match.groups())
+        if _evid_date_valid(year, month, day):
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return None
+
+
 def _evidence_signals(text: str, coa: dict | None) -> dict:
     """Deterministic documentary signals read from the COA text and its audit payload."""
     body = text or ""
@@ -2491,7 +2519,8 @@ def _evidence_signals(text: str, coa: dict | None) -> dict:
     low = body.lower()
     iso_hit = ("17025" in low or "ilac" in low)
     lot_hit = ("lot" in low or "batch" in low or "charge" in low or "los" in low) and bool(_EVID_LOT.search(body))
-    date_hit = ("-" in low and "20" in low) and bool(_EVID_DATE.search(body))
+    analysis_date = _evid_coa_date(body)
+    date_hit = analysis_date is not None
     sep_hit = ("hplc" in low or "uplc" in low or "chromatograph" in low or "lc" in low or "gc" in low) and bool(_EVID_SEPARATIVE.search(body))
     nonsep_hit = ("uv" in low or "spectrophotometr" in low) and bool(_EVID_NON_SEPARATIVE.search(body))
     by_input_text = (("input" in low and "by" in low) or "intrant" in low) and bool(_EVID_BY_INPUT.search(body))
@@ -2499,6 +2528,7 @@ def _evidence_signals(text: str, coa: dict | None) -> dict:
         "iso_17025": iso_hit,
         "lot": lot_hit,
         "date": date_hit,
+        "analysis_date": analysis_date,
         "separative_assay": sep_hit,
         "non_separative_assay": nonsep_hit,
         "by_input": by_input_text or any(rule.startswith("by_input") for rule, _ in rules),
@@ -3178,6 +3208,11 @@ def evaluate_evidence_readiness(
             "eu_flags_count": eu_flags_count,
             "daily_serving_g_used": serving,
             "reference_date": reference,
+            "analysis_date": (
+                (_evidence_signals(clean_coa, coa).get("analysis_date") if coa is not None else None)
+                or ((opencoa_doc.get("laboratory") or {}).get("analysis_date") if isinstance(opencoa_doc, dict) else None)
+                or (str(opencoa_doc.get("issued_at"))[:10] if isinstance(opencoa_doc, dict) and opencoa_doc.get("issued_at") else None)
+            ),
         },
     }
     if len(_json.dumps(payload, ensure_ascii=False)) > 1880:

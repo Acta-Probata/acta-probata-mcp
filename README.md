@@ -119,6 +119,8 @@ parser bound stays under 25 ms on 20 kB adversarial strings (measured max 13.8 m
 - Round 2 after class-level generalisation (`n = 100`, single blind run, sealed SHA-256 `3875b253…`):
   S1 48/50 (96 %) Python and 49/50 (98 %) JS, S2 20/20 (100 %), S3 14/14 (100 %), S4 16/16 (100 %),
   0 crashes, 0 verdict divergences between the Python and JavaScript engines.
+- Version 2.2.1 corrects the magnesium L-threonate authorising regulation to (EU) 2024/2694 and recognises
+  European laboratory dates DD.MM.YYYY and DD/MM/YYYY in the certificate analysis-date signal (58 canonical vectors).
 - Version 2.2.0 adds the `evaluate_evidence_readiness` evidence gate (states E0 to E3, `raw_submission` verbatim
   input, 56 canonical vectors, 0 divergence Python to JavaScript), the Regulation (EC) No 1924/2006 Article 12(c)
   practitioner endorsement detector with its `authority_halo_unverified` advisory, worst-case-wins heavy metals,

@@ -3,8 +3,8 @@ cff-version: 1.2.0
 message: "If you use these tools, please cite them as below."
 type: software
 title: "acta-probata-mcp: deterministic forensics tools for dietary supplement documents"
-version: 2.2.0
-date-released: "2026-12-28"
+version: 2.2.1
+date-released: "2026-12-29"
 license: MIT
 url: "https://actaprobata.org/"
 repository-code: "https://github.com/Acta-Probata/acta-probata-mcp"
